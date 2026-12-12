@@ -6,7 +6,8 @@ networking): explain car and protocol specifics, not shell basics.
 
 ## Hardware and platform
 
-- Raspberry Pi: hostname `MA`, user `musicassistant`, Raspberry Pi OS Trixie 64-bit, labwc.
+- Raspberry Pi: hostname `td5-diagnostic`, user `td5`, Raspberry Pi OS Trixie 64-bit, labwc. It
+  was `MA` / `musicassistant` until Dec 2026, so the logs in `reference/` still show those names.
 - Original 7" DSI touchscreen, 800x480. Chromium kiosk with `--force-device-scale-factor=0.8`, so the
   page is **1000x600 CSS px**. Main screens must not scroll.
 - KKL 409.1 FTDI cable on the diagnostic socket. K-line (pin 7) is shared by the engine ECU (0x13,
@@ -136,9 +137,9 @@ either ECU.**
 Full steps, rollback and troubleshooting are in `INSTALL.md`. From the owner's Mac. On the Pi's hotspot (Td5-Pi) the Pi is 10.42.0.1; on home Wi-Fi it's 10.12.0.24.
 
 ```
-ssh musicassistant@10.42.0.1 'cp ~/td5-launcher/launcher.py ~/td5-launcher/launcher.py.bak'
-scp launcher.py musicassistant@10.42.0.1:~/td5-launcher/
-ssh -t musicassistant@10.42.0.1 sudo reboot
+ssh td5@10.42.0.1 'cp ~/td5-launcher/launcher.py ~/td5-launcher/launcher.py.bak'
+scp launcher.py td5@10.42.0.1:~/td5-launcher/
+ssh -t td5@10.42.0.1 sudo reboot
 ```
 
 Logs on the Pi:
@@ -159,8 +160,12 @@ The Pi has no time source on its hotspot, so log timestamps can be days out.
    guards the pyserial object itself.
 3. **Pin versions:** use known-good versions of discovery2-diag and openhood. "Update tools" pulls the
    latest, and the helpers use discovery2-diag's internals.
-4. **The Dashboard's Outputs tab** can run ABS bleeds and valve tests with no guard. Consider its
-   `--public` flag, which hides the actuator buttons, but check it doesn't hide screens the owner uses.
+4. **The Dashboard has no guard.** One tap from Home, it can clear engine faults (`31 DD`, sent three
+   times on 10 Dec, see `reference/`), run engine output tests (`30 xx`) and injector pulses
+   (`31 C2`), which discovery2-diag marks experimental, and run ABS bleeds, valve tests and the
+   pump. Its `--public` flag doesn't help: at `3a6d946` only the old v1 page reads it, and the
+   launcher shows the v2 page. The fix is the same port-level guard as the helpers, run around
+   `tools/dashboard.py`. Which writes it keeps is the owner's decision.
 5. **Record** should refuse, or say so, when openhood isn't connected. Today that gives an empty CSV.
 6. **Tidy-up:** `LOG_DIR` is defined twice in `launcher.py`. The second one wins (`~/td5-logs`).
 7. **Maybe:** shut down when the ignition goes off (CarPiHAT PRO 5 or Witty Pi 5), once the owner
