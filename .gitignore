@@ -1,0 +1,8 @@
+# Made by tools/run-dev.sh and the tests: the dev home (with its discovery2-diag clone), the fakes'
+# state, the fake backlight and the screen test's screenshots.
+test/devhome/
+test/state/
+test/bl/
+test/screens/
+__pycache__/
+.pytest_cache/
