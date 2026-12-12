@@ -161,7 +161,7 @@ The Pi has no time source on its hotspot, so log timestamps can be days out.
 3. **Pin versions:** use known-good versions of discovery2-diag and openhood. "Update tools" pulls the
    latest, and the helpers use discovery2-diag's internals.
 4. **The Dashboard has no guard.** One tap from Home, it can clear engine faults (`31 DD`, sent three
-   times on 10 Dec, see `reference/`), run engine output tests (`30 xx`) and injector pulses
+   times in the raw logs in `reference/`), run engine output tests (`30 xx`) and injector pulses
    (`31 C2`), which discovery2-diag marks experimental, and run ABS bleeds, valve tests and the
    pump. Its `--public` flag doesn't help: at `3a6d946` only the old v1 page reads it, and the
    launcher shows the v2 page. The fix is the same port-level guard as the helpers, run around
