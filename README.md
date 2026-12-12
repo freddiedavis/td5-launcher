@@ -1,0 +1,127 @@
+# Td5 launcher
+
+A touch screen diagnostic launcher for a 1999 Land Rover Defender Td5. It runs on a Raspberry Pi
+behind the dash, talks to the truck through a KKL cable on the diagnostic socket, and shows live
+engine data, fault codes and a few checks on the Pi's 7" screen.
+
+![Home screen](docs/screens/home.png)
+
+*Screenshots are from a dev run against the fakes in `test/fakes`, not the truck.*
+
+## What it does
+
+- **Gauges:** rev counter, boost, coolant, battery, road speed and more, live from the engine ECU
+  through openhood. An engine check page shows injector balance and the accelerator pedal tracks.
+  **Record** saves a drive to CSV.
+- **Dashboard and openhood:** starts either outside tool on the cable, one at a time.
+- **Brake switch test:** four pedal readings through the engine ECU, with a pass or fail.
+- **ABS check:** reads the Wabco unit's current and stored faults, with a live view of the wheel
+  sensors and battery. From there, **Clear codes** and **Run pump** each ask first.
+- **ECU info:** the map and tune names and part number, read once and kept.
+- **Top bar:** cable, power and network status, the clock, screen brightness and power off.
+- **Network and SSH:** the Pi's address, the SSH command and the fallback hotspot's details.
+- **Update tools:** pulls the latest discovery2-diag and openhood.
+
+| Gauges | ABS check |
+|---|---|
+| ![Gauges](docs/screens/gauges-driving.png) | ![ABS check](docs/screens/abs-result.png) |
+
+## Safety
+
+The rule is that nothing may brick or change the engine ECU. In short:
+
+- **Engine ECU: read-only, always.** Only the requests a read needs (wake-up, session, seed and key,
+  identification and local identifier reads) are allowed. No fault clears, routines, output tests,
+  memory access or programming.
+- **ABS unit: two writes only,** each behind a confirm screen and each allowed only in its own mode:
+  clear codes (`14 FF FF`) and a pump run (`31 25 08 FA`, and only when all four wheels read still).
+- **Every helper that talks to the cable runs under a guard** that blocks anything outside its
+  allowlist, and **one job holds the cable at a time.**
+- **The web server only listens on 127.0.0.1,** checks the Host header and needs `X-Launcher: 1` on
+  every POST.
+
+The full rules, what's known about the truck and the open work are in [CLAUDE.md](CLAUDE.md).
+
+## How it fits together
+
+```
+ Chromium kiosk ──> launcher.py (127.0.0.1:8000)
+                      ├── openhood watch         (127.0.0.1:4848, read-only engine data)
+                      ├── discovery2-diag Dashboard (127.0.0.1:8080)
+                      └── guarded helpers        (brake test, ECU info, ABS check and tools)
+                                │
+                          KKL cable, K-line (pin 7)
+                           ├── engine ECU (0x13)
+                           └── Wabco ABS unit (0x29)
+```
+
+- `launcher.py` is the whole app in one file: a stdlib-only Python HTTP server with the page
+  embedded. It's deployed as that one file.
+- [discovery2-diag](https://github.com/Leijoma/discovery2-diag) (Leijoma) provides the Dashboard and
+  the K-line library the helpers import. It's cloned to `~/discovery2-diag` on the Pi and isn't
+  part of this repo.
+- [openhood](https://www.npmjs.com/package/openhood) (tuffjocke) streams engine data for the
+  gauges. It's installed with npm into `~/.local`.
+
+## Install
+
+See **[INSTALL.md](INSTALL.md)** for setting up a Pi from a fresh card, deploying a new
+`launcher.py`, rolling back and troubleshooting.
+
+## Develop and test
+
+Needs Python 3 and git. Nothing in this section runs on the Pi.
+
+```bash
+tools/run-dev.sh            # then open http://127.0.0.1:8000/ in a 1000x600 window
+```
+
+The first run clones discovery2-diag into `test/devhome` and puts a simulated K-line with an ABS
+unit in front of it, built from the truck's real answers. Other modes: `refuse`, `moving`,
+`wiggle` and `silent`. Files in `test/state` steer the fakes; see CLAUDE.md.
+
+The page source is `src/page.html`. After editing it, copy it into `launcher.py`:
+
+```bash
+python3 tools/splice.py
+```
+
+Tests:
+
+```bash
+pip install -r requirements-dev.txt
+python3 -m pytest
+```
+
+Run `tools/run-dev.sh` once first so discovery2-diag is in `test/devhome`, or point `TD5_D2_DIR` at
+a checkout. The suite takes about 90 s.
+
+- **Guard tests** (`tests/test_guards.py`) start each helper through the launcher against a fake
+  serial port that records every write, then try every forbidden request by every route to the port.
+  What reaches the port is checked against `tests/kline_spec.py`, written from the safety rules.
+  The `xfail` tests are real gaps that are still open, listed in CLAUDE.md.
+- **The rest:** decoders, the cable lock and quiet-line timing, the web checks, the page staying in
+  sync with `src/`, and no em dashes in the UI.
+- **Screens** (`tests/test_screens.py`): Playwright at 1000x600 over every screen, checking nothing
+  scrolls or overflows where it mustn't. Skipped if Playwright isn't installed. Screenshots go to
+  `test/screens/`.
+
+## Layout
+
+| Path | What it is |
+|---|---|
+| `launcher.py` | The app. Deployed to `~/td5-launcher/launcher.py`. |
+| `src/page.html` | The page source, spliced into `launcher.py` by `tools/splice.py`. |
+| `td5-setup.sh` | One-off Pi setup. See INSTALL.md. |
+| `tools/run-dev.sh` | Runs the launcher on a dev machine with fakes. Never on the Pi. |
+| `test/fakes/` | Fake system tools, a fake openhood and simulated K-lines. |
+| `tests/` | The pytest suite. `tests/harness/` is test-only. |
+| `reference/truck-2026-12-12/` | Real logs and readings from the truck. |
+| `CLAUDE.md` | Hardware, safety rules, what's known about the truck, open work. |
+
+## Status
+
+On 12 Dec 2026 the truck gave its ECU info, brake switch readings, live engine data and ABS faults;
+the results are in CLAUDE.md and `reference/truck-2026-12-12/`. Not yet confirmed on the Defender's
+Wabco unit: Clear codes and Run pump (both proven on a Discovery 2 only), some of the ABS scales and the
+wheel order. See "Not yet confirmed on the truck" and "Open work" in CLAUDE.md.

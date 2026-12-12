@@ -20,7 +20,8 @@ networking): explain car and protocol specifics, not shell basics.
 |---|---|
 | `launcher.py` | The whole app, deployed as one file to `~/td5-launcher/launcher.py`. Stdlib-only Python HTTP server on 127.0.0.1:8000; Chromium shows it. The page is embedded as `PAGE_TEMPLATE`. |
 | `src/page.html` | The page source (HTML, CSS, plain JS, inline SVG, embedded Fira Sans). Edit here, then run `tools/splice.py`. |
-| `td5-setup.sh` | Pi setup: discovery2-diag, openhood, kiosk. |
+| `td5-setup.sh` | Pi setup: touch fix, openhood, discovery2-diag update (not the first clone), backlight, shutdown button, fallback hotspot. Not the kiosk autostart. |
+| `README.md`, `INSTALL.md` | Overview, and setting up, updating and troubleshooting the Pi. |
 | `tools/splice.py` | Copies `src/page.html` into `launcher.py`. |
 | `tools/run-dev.sh` | Runs the launcher on a dev machine with fakes (see below). Never on the Pi. |
 | `test/fakes/` | Fake system tools (nmcli, vcgencmd, npm, systemctl, timedatectl, hostname), a fake openhood, and three stand-ins for pyserial: `serial-wabco` (a simulated K-line with an ABS unit that gives the truck's real answers), `serial-td5` (the same for the engine ECU, used by the guard tests) and `serial-silent`. |
@@ -132,7 +133,7 @@ either ECU.**
 
 ## Deploy
 
-From the owner's Mac. On the Pi's hotspot (Td5-Pi) the Pi is 10.42.0.1; on home Wi-Fi it's 10.12.0.24.
+Full steps, rollback and troubleshooting are in `INSTALL.md`. From the owner's Mac. On the Pi's hotspot (Td5-Pi) the Pi is 10.42.0.1; on home Wi-Fi it's 10.12.0.24.
 
 ```
 ssh musicassistant@10.42.0.1 'cp ~/td5-launcher/launcher.py ~/td5-launcher/launcher.py.bak'
