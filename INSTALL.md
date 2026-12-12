@@ -1,0 +1,269 @@
+# Installing the Td5 launcher
+
+This sets up a Raspberry Pi in the truck from a fresh card, then covers updating it, rolling back
+and troubleshooting. Commands run on the Pi unless they say "from the Mac".
+
+When it's done the Pi boots straight into the launcher on its touchscreen, can start openhood or
+the discovery2-diag Dashboard on the KKL cable, starts its own Wi-Fi hotspot when it can't find a
+network, and shuts down from a button.
+
+## What you need
+
+- A Raspberry Pi with Wi-Fi, and the official 7" DSI touchscreen (800x480).
+- A KKL 409.1 cable with an FTDI chip, on the truck's 16-pin diagnostic socket. The engine ECU and
+  the ABS unit share its K-line (pin 7), which is why only one thing may use the cable at a time.
+- Raspberry Pi OS Trixie 64-bit, with the desktop. The launcher expects labwc, the desktop's default
+  Wayland compositor.
+- Optional: a momentary push button between GPIO3 (pin 5) and ground (pin 9), for shutting down.
+- Another computer for SSH. The examples use a Mac.
+
+## 1. Flash the card
+
+In Raspberry Pi Imager, pick Raspberry Pi OS (64-bit) with the desktop, then in the OS
+customisation settings:
+
+- Hostname `MA` and user `musicassistant`. Nothing depends on these names, but the docs use them.
+- Your home Wi-Fi, so the first boot is online.
+- Wireless LAN country GB, and SSH switched on.
+
+Boot it and SSH in. The examples below use the Pi's home Wi-Fi address; on the hotspot it's
+10.42.0.1.
+
+```bash
+ssh musicassistant@10.12.0.24
+```
+
+Check you're in the `dialout` group, which owns the cable's serial port. The first user on Pi OS
+normally is.
+
+```bash
+id -nG | grep -w dialout || sudo usermod -aG dialout "$USER"
+```
+
+## 2. Install discovery2-diag
+
+`td5-setup.sh` updates discovery2-diag but doesn't clone it, so clone it first. It runs on the
+system Python and needs pyserial from apt (no venv).
+
+```bash
+sudo apt install -y git python3-serial
+git clone https://github.com/Leijoma/discovery2-diag.git ~/discovery2-diag
+```
+
+The launcher's helpers import discovery2-diag's internals, and the setup script and the
+**Update tools** button both move it to the latest upstream version. The test suite was last run
+against commit `3a6d946` (8 Dec 2026). Pinning a known-good version is on the open work list in
+CLAUDE.md.
+
+## 3. Copy the launcher across
+
+From the Mac, in this repo:
+
+```bash
+ssh musicassistant@10.12.0.24 'mkdir -p ~/td5-launcher'
+scp launcher.py td5-setup.sh musicassistant@10.12.0.24:~/td5-launcher/
+```
+
+Only `launcher.py` is needed at run time. Everything else in the repo stays on the Mac.
+
+## 4. Run the setup script
+
+On the Pi, as your normal user (not with sudo; it asks for your password when it needs root):
+
+```bash
+bash ~/td5-launcher/td5-setup.sh
+```
+
+It's safe to run again: each step checks first. It does six things:
+
+| Step | What it does | Where |
+|---|---|---|
+| 1. Touch fix | Turns off labwc's mouse emulation for touch, so a swipe scrolls instead of selecting. | `~/.config/labwc/rc.xml` |
+| 2. Packages and openhood | Installs git, nodejs, npm and python3-gpiozero, then openhood into your home so the launcher can update it without sudo. openhood needs Node 20 or newer; it warns if yours is older. | `~/.local/bin/openhood` |
+| 3. discovery2-diag | Points the clone at Leijoma's repo and resets it to the latest version. Skipped with a warning if `~/discovery2-diag` isn't a git checkout. | `~/discovery2-diag` |
+| 4. Screen brightness | A udev rule that lets the `video` group set the backlight, and adds you to that group. Without a backlight the launcher hides its brightness button. | `/etc/udev/rules.d/99-td5-backlight.rules` |
+| 5. Shutdown button | A service that powers off when GPIO3 is held to ground for 2 s. Skipped if I2C is on in `/boot/firmware/config.txt`, because I2C uses GPIO3. | `td5-button.service` |
+| 6. Fallback hotspot | A NetworkManager hotspot called `Td5-Pi` with a random 12-character password, and a service that starts it if no network turns up within 60 s of boot. Sets the Wi-Fi country to GB if it's unset. | `td5-hotspot-fallback.service`, `~/td5-launcher/hotspot.txt` |
+
+The hotspot password is printed at the end, kept in `~/td5-launcher/hotspot.txt` (readable only by
+you), and shown on the launcher's **Network and SSH** screen. Running the script again keeps the
+same password.
+
+On a Pi 5 the end of the output also covers the clock battery: if it's the official rechargeable
+one, add `dtparam=rtc_bbat_vchg=3000000` to `/boot/firmware/config.txt`. On a Pi 5 the button only
+shuts down; wake it with the power button. On older Pis the same button wakes it.
+
+## 5. Start the launcher and the kiosk at login
+
+`td5-setup.sh` doesn't do this part. The launcher runs as your user from labwc's autostart file, and
+Chromium shows it full screen at a scale of 0.8, which makes the 800x480 screen a 1000x600 page.
+The layout is built for exactly that size.
+
+If your Pi already has `~/.config/labwc/autostart`, check it against this rather than replacing it.
+If you're starting fresh, this is a working starting point:
+
+```bash
+mkdir -p ~/.config/labwc
+cat > ~/.config/labwc/autostart <<'EOF'
+python3 "$HOME/td5-launcher/launcher.py" &
+sh -c 'sleep 3; exec chromium --kiosk --force-device-scale-factor=0.8 --noerrdialogs --disable-infobars --no-first-run http://127.0.0.1:8000/' &
+EOF
+```
+
+- A user autostart file is used instead of the system one in `/etc/xdg/labwc/autostart`, so the
+  desktop panel and wallpaper don't start. For a kiosk that's what you want.
+- On some images the browser is `chromium-browser`. Check with `command -v chromium chromium-browser`.
+- Once it's working, copy the file into this repo, so a rebuilt Pi gets the same thing.
+
+## 6. Reboot and check
+
+```bash
+sudo reboot
+```
+
+On the Pi's screen:
+
+- The launcher's home screen appears full screen, with no scroll bars.
+- With the KKL cable plugged in, the top bar shows **Cable** with a green dot.
+- The brightness button is there and changes the screen.
+- **Network and SSH** shows the address, the SSH command and the hotspot details.
+- Holding the shutdown button for 2 s powers the Pi off.
+
+To check the hotspot, boot it away from your home Wi-Fi. `Td5-Pi` appears about a minute after
+boot. Join it from the Mac and SSH in:
+
+```bash
+ssh musicassistant@10.42.0.1
+```
+
+On the hotspot the Pi has no time source, so the clock and log timestamps can be days out until it's
+next online.
+
+## 7. First run on the truck
+
+Ignition on, engine off, cable in. These only read:
+
+1. **ECU info.** Reads the map and tune names once and keeps them in
+   `~/td5-launcher/ecu-info.json`.
+2. **Brake switch test.** Follow the four prompts. Each read waits for a quiet line first, so it's
+   not instant.
+3. **ABS check.** Can take up to two minutes: the Wabco unit only answers a wake-up after about
+   25 to 28 s of quiet on the K-line, and it shares the line with the engine ECU.
+4. **Gauges.** Starts openhood after 8 s of quiet, then shows live data.
+
+**Clear codes** and **Run pump** on the ABS screen are the only writes the launcher can send. Each
+has its own confirm screen, and Run pump refuses unless all four wheels read still.
+
+## Updating the launcher
+
+Before you deploy, on the Mac:
+
+```bash
+python3 tools/splice.py
+python3 -m pytest
+```
+
+`splice.py` makes sure `launcher.py` has the current `src/page.html`. Then back up the old one,
+copy the new one and reboot:
+
+```bash
+ssh musicassistant@10.42.0.1 'cp ~/td5-launcher/launcher.py ~/td5-launcher/launcher.py.bak'
+scp launcher.py musicassistant@10.42.0.1:~/td5-launcher/
+ssh -t musicassistant@10.42.0.1 sudo reboot
+```
+
+Use 10.12.0.24 instead of 10.42.0.1 when the Pi is on home Wi-Fi. Each deploy overwrites
+`launcher.py.bak`, so it only ever holds the version before the last one.
+
+To roll back:
+
+```bash
+ssh musicassistant@10.42.0.1 'cp ~/td5-launcher/launcher.py.bak ~/td5-launcher/launcher.py'
+ssh -t musicassistant@10.42.0.1 sudo reboot
+```
+
+## Updating discovery2-diag and openhood
+
+The **Update tools** button on the home screen stops any running tool, resets discovery2-diag to
+the latest upstream version and installs the latest openhood. It needs the internet, so use it on
+home Wi-Fi, not the hotspot.
+
+It isn't pinned, and the helpers rely on discovery2-diag's internals. Before updating the Pi, you
+can run the tests against the new version on the Mac:
+
+```bash
+git -C test/devhome/discovery2-diag pull
+python3 -m pytest
+```
+
+## Troubleshooting
+
+**"No USB cable found."** The launcher looks in `/dev/serial/by-id/` and prefers an FTDI device,
+then falls back to `/dev/ttyUSB*`. Check what the Pi sees:
+
+```bash
+ls -l /dev/serial/by-id/ /dev/ttyUSB*
+```
+
+**Permission denied on the cable.** You're not in `dialout`, or you were added and haven't logged
+in again since. See step 1.
+
+**openhood says "last session open".** The Td5 keeps a diagnostic session open until the line has
+been quiet for a few seconds, and every refused connect starts that wait again. The launcher
+restarts openhood after 15 s of quiet if it's refused twice. If it keeps happening, stop
+everything, wait half a minute and try again.
+
+**The ABS check gets no answer.** The Wabco unit needs 25 to 28 s of quiet on the K-line before it
+answers. Make sure the Dashboard and openhood are stopped (one job holds the cable at a time), then
+run it again.
+
+**Connects are unreliable on Linux.** discovery2-diag recommends setting the FTDI latency timer to
+1 ms for better K-line timing. `td5-setup.sh` doesn't set it. To try it until the next reboot:
+
+```bash
+echo 1 | sudo tee /sys/bus/usb-serial/devices/ttyUSB0/latency_timer
+```
+
+**The brightness button is missing.** The launcher didn't find a backlight in
+`/sys/class/backlight`, or you haven't rebooted since setup added you to `video`.
+
+**Swipes select text instead of scrolling.** The touch fix (step 1 of the setup script) needs a
+fresh login to take effect. Reboot.
+
+**The shutdown button does nothing.** Check the setup output: it skips the button if I2C is on.
+Otherwise:
+
+```bash
+journalctl -u td5-button -n 20 --no-pager
+```
+
+**The hotspot doesn't appear.** It only starts when there's no other network 60 s after boot. To
+start it by hand, or to see why it didn't:
+
+```bash
+nmcli connection up td5-hotspot
+journalctl -u td5-hotspot-fallback -b --no-pager
+```
+
+**The screen is blank or shows a Chromium error.** The launcher probably isn't running. Check it
+answers:
+
+```bash
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8000/
+```
+
+If that fails, run `python3 ~/td5-launcher/launcher.py` in a terminal to see why. It only listens
+on 127.0.0.1, so to see the page from the Mac, use an SSH tunnel and open http://127.0.0.1:8000/
+there. Keep it on port 8000: the launcher refuses any other Host header.
+
+```bash
+ssh -L 8000:127.0.0.1:8000 musicassistant@10.42.0.1
+```
+
+## Logs on the Pi
+
+| Path | What's in it |
+|---|---|
+| `~/td5-logs` | Each tool's output, and recorded drives (`drive-*.csv`). |
+| `~/discovery2-diag/logs` | Raw K-line traffic from the Dashboard (`--raw-log`). |
+| `~/td5-launcher/ecu-info.json` | The last ECU info read. |
