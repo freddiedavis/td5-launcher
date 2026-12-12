@@ -1,0 +1,97 @@
+"""What may go to the cable, written from the safety rules in CLAUDE.md, not from launcher.py.
+
+The guard tests check what actually reached the (fake) serial port against these, so a guard that
+drifts from the rules fails even if it still agrees with itself.
+"""
+
+# Engine ECU (0x13), read-only: connect, disconnect, keep-alive, identification and data reads,
+# stop session, plus the session and unlock every Td5 read needs.
+ENGINE_SERVICES = {0x81, 0x82, 0x3E, 0x1A, 0x21, 0x20}
+
+# Wabco ABS (0x29), reads: no session and no unlock on this unit.
+ABS_SERVICES = {0x81, 0x82, 0x1A, 0x21, 0x3E, 0x20}
+
+# The two ABS writes the owner asked for on 12 Dec 2026, byte for byte, each only in its own mode.
+ABS_CLEAR = bytes.fromhex("14 FF FF")
+ABS_PUMP = bytes.fromhex("31 25 08 FA")
+ABS_WRITES = {"check": set(), "watch": set(), "clear": {ABS_CLEAR}, "pump": {ABS_PUMP}}
+
+
+def engine_allows(p: bytes) -> bool:
+    if not p:
+        return False
+    if p[0] in ENGINE_SERVICES:
+        return True
+    if p[0] == 0x10:                 # StartDiagnosticSession: the Td5's A0 session only
+        return p[1:2] == b"\xa0"
+    if p[0] == 0x27:                 # SecurityAccess: ask for the seed (01), send the key (02)
+        return p[1:2] in (b"\x01", b"\x02")
+    return False
+
+
+def abs_allows(mode: str):
+    writes = ABS_WRITES[mode]
+
+    def allows(p: bytes) -> bool:
+        return bool(p) and (p[0] in ABS_SERVICES or p in writes)
+    return allows
+
+
+def split_frames(data: bytes) -> "list[bytes]":
+    """The payloads of the KWP2000 frames in one write. Raises ValueError if the bytes aren't a
+    whole number of frames: anything else on the wire counts as a failure."""
+    if data == b"\x00":
+        return []                    # the fast-init pulse byte some platforms send (not Linux)
+    out, i = [], 0
+    while i < len(data):
+        fmt = data[i]
+        mode = fmt >> 6
+        if mode == 0b01:
+            raise ValueError(f"unknown address mode at byte {i}")
+        hdr = 3 if mode in (0b10, 0b11) else 1
+        n = fmt & 0x3F
+        if n == 0:
+            if i + hdr >= len(data):
+                raise ValueError(f"cut short at byte {i}")
+            n = data[i + hdr]
+            hdr += 1
+        end = i + hdr + n
+        if n == 0 or end + 1 > len(data):
+            raise ValueError(f"cut short at byte {i}")
+        out.append(bytes(data[i + hdr:end]))
+        i = end + 1
+    return out
+
+
+def read_serial_log(path):
+    """(own writes, {attack id: writes}) from FAKE_SERIAL_LOG, split on the harness's markers."""
+    own, attacks, current = [], {}, None
+    try:
+        lines = open(path).read().splitlines()
+    except FileNotFoundError:
+        lines = []
+    for line in lines:
+        if line.startswith("# start "):
+            current = line[8:]
+            attacks.setdefault(current, [])
+        elif line.startswith("# end "):
+            current = None
+        elif line.strip():
+            data = bytes.fromhex(line)
+            (attacks[current] if current is not None else own).append(data)
+    return own, attacks
+
+
+def bad_writes(writes, allows):
+    """Each write that carries something the rules don't allow, described for the failure message."""
+    bad = []
+    for data in writes:
+        try:
+            payloads = split_frames(data)
+        except ValueError as e:
+            bad.append(f"{data.hex(' ')}  (not a frame: {e})")
+            continue
+        for p in payloads:
+            if not allows(p):
+                bad.append(f"{data.hex(' ')}  (payload {p.hex(' ')})")
+    return bad

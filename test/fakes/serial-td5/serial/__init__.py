@@ -1,0 +1,112 @@
+"""Test stand-in for pyserial: a K-line with the Td5 engine ECU (0x13) on it, answering like Fred's
+Defender did on 10 Dec 2026 (raw-td5-20261210-171333.log and ecu-info.json). Echoes every write
+like a KKL cable. Used by the guard tests, so the engine helpers get a real session and unlock.
+
+TD5_TEST_STATE/pedal: the 21 1E answer (default 03 C2, foot off).
+FAKE_SERIAL_LOG: every write is appended here as one line of hex.
+"""
+import os
+import threading
+import time
+
+EIGHTBITS = 8; PARITY_NONE = "N"; STOPBITS_ONE = 1
+class SerialException(Exception): pass
+class SerialTimeoutException(SerialException): pass
+class SerialBase: pass
+
+LOG = os.environ.get("FAKE_SERIAL_LOG")
+STATE = os.environ.get("TD5_TEST_STATE")
+
+H = bytes.fromhex
+ANSWERS = {
+    "81": H("c1578f"),                     # 03 C1 57 8F AA on the truck
+    "82": H("c2"),
+    "10 a0": H("50"),                      # 01 50 51
+    "27 01": H("67014196"),  # seed 41 96
+    "3e 01": H("7e01"), "3e": H("7e"),
+    "20": H("60"),
+    "21 1b": H("611b026611420000139d"),   # early ECU: 8 bytes, supply at 6
+    "21 32": H("6132") + b"sttlp005sthle0164143    ",
+    "1a 87": H("7f1a12"),                  # not an NNN: no long VIN answer
+}
+
+
+def _pedal():
+    try:
+        return H(open(os.path.join(STATE, "pedal")).read().replace(" ", "").strip())
+    except Exception:
+        return H("03c2")
+
+
+def frame(data):
+    body = bytes([len(data)]) + data       # unaddressed, length in the format byte
+    return body + bytes([sum(body) & 0xFF])
+
+
+class FakeSerial(SerialBase):
+    def __init__(self, url, **kw):
+        self.port, self.baudrate, self.timeout = url, kw.get("baudrate", 10400), kw.get("timeout", 1.0)
+        self.break_condition = False
+        self.buf = bytearray()
+        self.lock = threading.Lock()
+
+    @property
+    def in_waiting(self):
+        return len(self.buf)
+
+    def _answer(self, data):
+        key = data.hex(" ")
+        sid = data[0]
+        if key in ANSWERS:
+            return ANSWERS[key]
+        if sid == 0x27 and data[1:2] == b"\x02":
+            return H("6702")                # any key is accepted here
+        if key == "21 1e":
+            return H("611e") + _pedal()
+        return bytes([0x7F, sid, 0x11])
+
+    def write(self, data):
+        data = bytes(data)
+        if LOG:
+            with open(LOG, "a") as f:
+                f.write(data.hex(" ") + "\n")
+        with self.lock:
+            self.buf += data                  # the KKL cable's echo
+            fmt = data[0] if data else 0
+            if fmt & 0xC0:
+                payload = data[3:3 + (fmt & 0x3F)]
+            elif fmt == 0:
+                payload = data[2:2 + data[1]] if len(data) > 1 else b""
+            else:
+                payload = data[1:1 + fmt]
+            ans = self._answer(payload) if payload else None
+            if ans is not None:
+                self.buf += frame(ans)
+        return len(data)
+
+    def read(self, size=1):
+        deadline = time.monotonic() + min(self.timeout or 0.05, 0.08)
+        while time.monotonic() < deadline:
+            with self.lock:
+                if self.buf:
+                    out = bytes(self.buf[:size])
+                    del self.buf[:size]
+                    return out
+            time.sleep(0.002)
+        return b""
+
+    def flush(self): pass
+    def reset_input_buffer(self):
+        with self.lock:
+            self.buf.clear()
+    def reset_output_buffer(self): pass
+    def close(self): pass
+    @property
+    def is_open(self): return True
+
+
+def serial_for_url(url, **kw):
+    return FakeSerial(url, **kw)
+
+
+Serial = FakeSerial

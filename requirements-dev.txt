@@ -1,0 +1,4 @@
+# For the tests only. launcher.py itself uses nothing outside the standard library.
+pytest
+# Optional, for tests/test_screens.py (then: playwright install chromium). Skipped without it.
+playwright
