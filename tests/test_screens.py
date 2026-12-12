@@ -1,0 +1,173 @@
+"""Every screen at the Pi's 1000x600 CSS px: no page errors, no em dashes, nothing wider than the
+screen, and the main screens (Home and both Gauges pages) don't scroll.
+
+Starts launcher.py with the fakes, like tools/run-dev.sh but in a temporary home, on port 8000
+(the port is fixed in launcher.py), so stop a running dev launcher first. Screenshots go to
+test/screens/. Needs Playwright for Python: pip install playwright && playwright install chromium.
+TD5_CHROMIUM can point at a Chromium binary to use instead of Playwright's own.
+"""
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+playwright = pytest.importorskip("playwright.sync_api", reason="Playwright for Python isn't installed")
+
+pytestmark = pytest.mark.screens
+ROOT = Path(__file__).resolve().parent.parent
+FAKES = ROOT / "test" / "fakes"
+SHOTS = ROOT / "test" / "screens"
+BASE = "http://127.0.0.1:8000"
+
+
+def port_busy(port):
+    with socket.socket() as s:
+        return s.connect_ex(("127.0.0.1", port)) == 0
+
+
+@pytest.fixture(scope="module")
+def dev_launcher(tmp_path_factory, d2_copy):
+    if port_busy(8000) or port_busy(4848):
+        pytest.skip("port 8000 or 4848 is in use: stop the dev launcher first")
+    home = tmp_path_factory.mktemp("screens-home")
+    state = home / "state"
+    for d in ("td5-launcher", "td5-logs", ".local/bin", "bl/10-0045"):
+        (home / d).mkdir(parents=True)
+    state.mkdir()
+    (home / "bl/10-0045/max_brightness").write_text("255")
+    (home / "bl/10-0045/brightness").write_text("255")
+    (state / "pedal").write_text("03 C2")
+    (home / ".local/bin/openhood").symlink_to(FAKES / "bin" / "openhood")
+    shutil.copytree(d2_copy("serial-wabco"), home / "discovery2-diag")
+    os.remove(home / "discovery2-diag" / "src" / "sitecustomize.py")      # no attacks here
+    shutil.copy(ROOT / "reference" / "truck-2026-12-12" / "ecu-info.json", home / "td5-launcher")
+    env = {**os.environ, "HOME": str(home), "TD5_CABLE": "/dev/null",
+           "TD5_BACKLIGHT_GLOB": str(home / "bl" / "*"), "TD5_TEST_STATE": str(state),
+           "FAKE_SERIAL_LOG": str(state / "serial.log"), "FAKE_WABCO_MODE": "normal",
+           "FAKE_WABCO_STATE": str(state / "wabco.json"),
+           "PATH": f"{FAKES / 'bin'}{os.pathsep}{os.environ['PATH']}"}
+    for k in ("TD5_ATTACK_PLAN", "TD5_ATTACK_LOG"):
+        env.pop(k, None)
+    proc = subprocess.Popen([sys.executable, str(ROOT / "launcher.py")], cwd=ROOT, env=env,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
+    end = time.monotonic() + 15
+    while not port_busy(8000):
+        if time.monotonic() > end or proc.poll() is not None:
+            proc.kill()
+            pytest.fail("launcher.py didn't start")
+        time.sleep(0.2)
+    yield state
+    proc.terminate()
+    try:
+        proc.wait(10)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+
+
+@pytest.fixture(scope="module")
+def page(dev_launcher):
+    SHOTS.mkdir(exist_ok=True)
+    with playwright.sync_playwright() as p:
+        exe = os.environ.get("TD5_CHROMIUM")
+        browser = p.chromium.launch(**({"executable_path": exe} if exe else {}))
+        pg = browser.new_page(viewport={"width": 1000, "height": 600})
+        pg.errors = []
+        pg.on("pageerror", lambda e: pg.errors.append(f"page error: {e}"))
+        pg.on("console", lambda m: m.type == "error" and pg.errors.append(f"console: {m.text}"))
+        pg.goto(BASE + "/")
+        pg.wait_for_timeout(1500)
+        yield pg
+        browser.close()
+
+
+def look(page, name):
+    page.wait_for_timeout(600)
+    page.screenshot(path=str(SHOTS / f"{name}.png"))
+    info = page.evaluate("""() => {
+        const panel = [...document.querySelectorAll('main > section.panel')].find((s) => !s.hidden);
+        const doc = document.scrollingElement;
+        return {panel: panel && panel.id, docScrolls: doc.scrollHeight > innerHeight || doc.scrollWidth > innerWidth,
+                overY: panel ? panel.scrollHeight - panel.clientHeight : 0,
+                overX: panel ? panel.scrollWidth - panel.clientWidth : 0,
+                emDash: document.body.innerText.includes('\\u2014')};
+    }""")
+    errors, page.errors[:] = list(page.errors), []
+    return info, errors
+
+
+def api(page, path, method="GET"):
+    return page.evaluate("""([path, method]) => fetch(path, {method, headers: {'X-Launcher': '1'}})
+                            .then((r) => r.json())""", [path, method])
+
+
+def wait_api(page, path, done, timeout=120):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        st = api(page, path)
+        if done(st):
+            return st
+        time.sleep(1)
+    raise AssertionError(f"{path} didn't finish")
+
+
+def go_home(page):
+    page.click("#home")
+    page.wait_for_timeout(500)
+
+
+# (name, how to get there, main screen?)
+def home(page): go_home(page)
+def gauges_driving(page): page.click("#gauges-nav"); page.wait_for_timeout(4000)
+def gauges_check(page): page.click("#gauges-nav"); page.click("[data-gpage='check']"); page.wait_for_timeout(2500)
+def network(page): go_home(page); page.click("#open-net")
+def brake(page): go_home(page); page.click("#open-brake")
+def abs_start(page): go_home(page); page.click("#open-abs")
+def clear_confirm(page): abs_start(page); page.click("#abs-clear-btn")
+def pump_confirm(page): abs_start(page); page.click("#abs-pump-btn")
+def ecu_saved(page): go_home(page); page.click("#open-ecu")
+
+
+def abs_result(page):
+    abs_start(page)
+    page.click("#abs-run")
+    wait_api(page, "/api/abscheck", lambda st: not st["running"])
+    page.wait_for_timeout(1500)
+
+
+def abs_live(page):
+    abs_start(page)
+    page.click("#abs-live-btn")
+    wait_api(page, "/api/abstools", lambda st: st["live"] and st["live"]["t"] is not None)
+    page.wait_for_timeout(1500)
+
+
+def pump_result(page):
+    pump_confirm(page)
+    page.click("#abstool-go")
+    wait_api(page, "/api/abstools", lambda st: not st["running"])
+    page.wait_for_timeout(1500)
+
+
+SCREENS = [("home", home, True), ("gauges-driving", gauges_driving, True),
+           ("gauges-engine-check", gauges_check, True), ("network", network, False),
+           ("brake", brake, False), ("abs", abs_start, False), ("abs-result", abs_result, False),
+           ("abs-live", abs_live, False), ("abs-clear-confirm", clear_confirm, False),
+           ("abs-pump-confirm", pump_confirm, False), ("abs-pump-result", pump_result, False),
+           ("ecu-info-saved", ecu_saved, False)]
+
+
+@pytest.mark.parametrize("name,goto,main", SCREENS, ids=[s[0] for s in SCREENS])
+def test_screen(page, name, goto, main):
+    goto(page)
+    info, errors = look(page, name)
+    assert not errors
+    assert not info["emDash"]
+    assert not info["docScrolls"], "the page itself scrolls"
+    assert info["overX"] <= 0, f"{info['overX']} px wider than the screen"
+    if main:
+        assert info["overY"] <= 0, f"a main screen scrolls by {info['overY']} px"
