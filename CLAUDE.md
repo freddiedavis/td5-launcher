@@ -1,0 +1,157 @@
+# Td5 launcher
+
+An in-car diagnostic launcher for Fred's 1999 Land Rover Defender Td5. It runs on a Raspberry Pi behind
+the dash and talks to the truck through a KKL cable. The owner is an experienced IT engineer (Linux,
+networking): explain car and protocol specifics, not shell basics.
+
+## Hardware and platform
+
+- Raspberry Pi: hostname `MA`, user `musicassistant`, Raspberry Pi OS Trixie 64-bit, labwc.
+- Original 7" DSI touchscreen, 800x480. Chromium kiosk with `--force-device-scale-factor=0.8`, so the
+  page is **1000x600 CSS px**. Main screens must not scroll.
+- KKL 409.1 FTDI cable on the diagnostic socket. K-line (pin 7) is shared by the engine ECU (0x13,
+  KWP2000, fast init, seed/key) and the Wabco ABS unit (0x29, fast init, no session or unlock).
+- The truck: early Td5 engine ECU (probably MSB), Wabco ABS with traction control, aftermarket Avital
+  immobiliser, no air con, no cruise control.
+
+## Files
+
+| Path | What it is |
+|---|---|
+| `launcher.py` | The whole app, deployed as one file to `~/td5-launcher/launcher.py`. Stdlib-only Python HTTP server on 127.0.0.1:8000; Chromium shows it. The page is embedded as `PAGE_TEMPLATE`. |
+| `src/page.html` | The page source (HTML, CSS, plain JS, inline SVG, embedded Fira Sans). Edit here, then run `tools/splice.py`. |
+| `td5-setup.sh` | Pi setup: discovery2-diag, openhood, kiosk. |
+| `tools/splice.py` | Copies `src/page.html` into `launcher.py`. |
+| `tools/run-dev.sh` | Runs the launcher on a dev machine with fakes (see below). Never on the Pi. |
+| `test/fakes/` | Fake system tools (nmcli, vcgencmd, npm, systemctl, timedatectl, hostname), a fake openhood, and two stand-ins for pyserial: `serial-wabco` (a simulated K-line with an ABS unit that gives the truck's real answers) and `serial-silent`. |
+| `reference/truck-2026-12-12/` | Real data from the truck: raw K-line logs for the engine ECU and the ABS unit, the Dashboard's and openhood's logs, `ecu-info.json`, and a summary PDF. |
+
+## Outside tools (not ours)
+
+- **discovery2-diag** (Leijoma, Python, `~/discovery2-diag` on the Pi). Its Dashboard runs on
+  127.0.0.1:8080 with `--raw-log`. Our helpers import its library (`KLine`, `KWP2000`, `Td5`, `Slabs`).
+- **openhood** (tuffjocke, Node, `~/.local/bin/openhood`). `watch` streams engine data over SSE on
+  127.0.0.1:4848/events; `request` does one read-only request. Its own allowlist only permits reads.
+
+## Safety rules
+
+The owner's rule: nothing may brick or change the engine ECU. **Ask before adding any new write to
+either ECU.**
+
+1. **Engine ECU: read-only, always.** Allowed: 81, 82, 3E, 1A, 21, 20, `10 A0`, `27 01`/`27 02` (the
+   session and unlock any Td5 read needs). Never: fault clears, routines (including the immobiliser
+   `31 C0`/`33 C0`), output tests, memory reads or writes, coding, programming sessions, flashing.
+2. **ABS: two writes only,** each asked for by the owner on 12 Dec 2026 and behind a confirm screen:
+   - Clear codes, `14 FF FF`.
+   - Pump run, `31 25 08 FA`, and only if 21 43 shows all four wheels still.
+
+   Each is allowed byte for byte and only in its own mode. It's checked twice: on the KWP message
+   (`KLine.request`/`converse`) and on the raw frame at `SerialTransport.send`. Never send
+   `31 25 02 FA`: the sources disagree on whether it turns the pump off or sounds the SLS buzzer. No
+   bleeds, valve tests or lamp tests. The ABS check and the live view are read-only.
+3. **Every helper that talks to the cable** runs as a subprocess with a guard. Keep the guards when
+   changing helpers. Test that blocked frames never reach the port: `FAKE_SERIAL_LOG` records every
+   frame written.
+4. **One job on the cable at a time** (`claim_cable`/`free_cable`). openhood and the Dashboard can't
+   start while a job holds it.
+5. **Quiet line before connecting:**
+   - The Td5 keeps a session open until the line has been quiet for a few seconds, and every refused
+     connect starts the wait again. So the launcher waits 8 s before openhood connects, and restarts
+     openhood after 15 s of quiet if it's refused twice ("last session open").
+   - The Wabco unit needs about 25 to 28 s of quiet before it answers a wake-up.
+6. **Web:** bound to 127.0.0.1, with a Host header check, and POSTs need `X-Launcher: 1`.
+
+## What we know about the truck (12 Dec 2026)
+
+- **Engine ECU:**
+  - Map `sttlp005`, fuel tune `sthle016`, homologation 4143. Land Rover-style names, probably the
+    original map.
+  - Early-ECU signs: pedal track 3 reads 0 V, and the `21 1B` answer is 8 bytes, with the supply at
+    data offset 6 (not 8).
+  - The external air sensor isn't fitted: it reads 150 °C, raw `00 04`.
+- **Engine faults before they were cleared:**
+  - Stored: injector 4 open circuit, fuel pump drive open load, high speed crank.
+  - Air con fan and clutch open loads: normal on a Defender, and they always come back.
+  - Five Nanocom "invalid" bits.
+
+  After clearing, only the air con ones came back in 20 minutes of idling.
+- **Injector balance, cold:** -4, -14, +9, +17, -6. Cylinder 4 is the outlier every time.
+- **ABS faults:** current 01-05, pump failure, pump sticking. Stored 01-05 and 01-07, shuttle valve
+  switch long-term failure.
+- **ABS unit:** software KRDE14A0, EBTE87A0, CDDE86C0, KWDE11A0. It answers `21 11` and `21 42` to
+  `21 50`. It refuses `21 3B`, `54`, `56` and `58`, which is why the Dashboard's ABS screen keeps
+  dropping its connection.
+- **Brake switch test:** passed (`61 1E 03 C2` released, `03 42` pressed).
+- **Battery:** the engine ECU read 12.8 V just after a cold start, then 13.4 to 13.7 V. The ABS unit's
+  `21 44` byte 12 / 16 gave 12.9 V.
+
+## Not yet confirmed on the truck
+
+- Whether the Defender's Wabco unit accepts `14 FF FF` and `31 25 08 FA` (both proven on a Discovery 2
+  only), and whether `FA` makes it a timed run.
+- Scales and order:
+  - `21 50` at ×0.019 V.
+  - `21 44` byte 12 at ×1/16 for the battery.
+  - `21 43` wheel speeds: `7C 00` means still.
+  - Wheel order assumed FR, FL, RR, RL, from Discovery 2 notes.
+- Which bit of `21 42`/`21 48` is the shuttle valve switch.
+
+## Conventions
+
+- UI copy: plain English, sentence case. **No em dashes anywhere, in the UI or in replies to the
+  owner:** use commas or hyphens.
+- Temperatures in °C.
+
+## Develop and test
+
+- **Run it:** `tools/run-dev.sh [normal|refuse|moving|wiggle|silent]`, then open
+  http://127.0.0.1:8000/ in a 1000x600 window. It clones discovery2-diag into `test/devhome` the
+  first time and puts the simulated ABS unit in front of pyserial there.
+- **Control files** in `test/state`:
+  - `pedal`: the `21 1E` answer for the brake test.
+  - `gaugemode`: `live`, `failed` or `refused`, for the fake openhood.
+  - `ecumode`: `nnn`, `msb` or `dead`.
+  - `ecunames`: the tune names to return.
+  - `serial.log`: every frame written to the "cable".
+- **After editing `src/page.html`:** run `python3 tools/splice.py`.
+- **There are no automated tests yet.** Checks done by hand so far, to turn into pytest:
+  - Guard tests for every helper: try clears, routines, bleeds, programming and raw frames, and assert
+    nothing reaches `serial.log`.
+  - `decode_wabco` with `10 00 ...` and `50 00 ...`.
+  - `decode_ecu_info`.
+  - `_pedal_tracks` with 8- and 10-byte answers.
+  - Cable lock conflicts.
+  - openhood refusal recovery.
+  - Playwright screenshots at 1000x600, checking for no overflow and no page errors.
+
+## Deploy
+
+From the owner's Mac. On the Pi's hotspot (Td5-Pi) the Pi is 10.42.0.1; on home Wi-Fi it's 10.12.0.24.
+
+```
+ssh musicassistant@10.42.0.1 'cp ~/td5-launcher/launcher.py ~/td5-launcher/launcher.py.bak'
+scp launcher.py musicassistant@10.42.0.1:~/td5-launcher/
+ssh -t musicassistant@10.42.0.1 sudo reboot
+```
+
+Logs on the Pi:
+- `~/td5-logs`: tool logs and recorded drives.
+- `~/discovery2-diag/logs`: raw K-line traffic.
+- `~/td5-launcher/ecu-info.json`: the ECU info read.
+
+The Pi has no time source on its hotspot, so log timestamps can be days out.
+
+## Open work
+
+1. **Confirm on the truck:** the pump run and the clear on the Defender's Wabco unit, the wheel order
+   (spin a known wheel in Live view), the shuttle switch bit (press the brake pedal in Live view), and
+   the scales.
+2. **Tests and history:** make this a git repo, and turn the checks above into a pytest suite.
+3. **Pin versions:** use known-good versions of discovery2-diag and openhood. "Update tools" pulls the
+   latest, and the helpers use discovery2-diag's internals.
+4. **The Dashboard's Outputs tab** can run ABS bleeds and valve tests with no guard. Consider its
+   `--public` flag, which hides the actuator buttons, but check it doesn't hide screens the owner uses.
+5. **Record** should refuse, or say so, when openhood isn't connected. Today that gives an empty CSV.
+6. **Tidy-up:** `LOG_DIR` is defined twice in `launcher.py`. The second one wins (`~/td5-logs`).
+7. **Maybe:** shut down when the ignition goes off (CarPiHAT PRO 5 or Witty Pi 5), once the owner
+   picks the hardware.

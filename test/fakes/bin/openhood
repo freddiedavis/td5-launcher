@@ -1,0 +1,78 @@
+#!/usr/bin/env python3
+# Test stand-in for openhood: `request` answers from a file, `watch` serves a page and an
+# /events stream in openhood's format (control, state, then values events), with a host check.
+import sys, json, http.server, math, time, socketserver
+import os
+# Control files for the fake (pedal, gaugemode, ecumode, ecunames). Default: test/state.
+TEST_DIR = os.environ.get("TD5_TEST_STATE", os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "state"))
+if len(sys.argv) > 1 and sys.argv[1] == "request":
+    req = sys.argv[-1]
+    if req in ("21 32", "1A 87", "1A 9A"):
+        import os
+        open(TEST_DIR + "/ecu-requests.log", "a").write(req + "\n")
+        mode = open(TEST_DIR + "/ecumode").read().strip() if os.path.exists(TEST_DIR + "/ecumode") else "nnn"
+        if mode == "dead":
+            print("Error: no answer from the car (fast init got nothing back)", file=sys.stderr); sys.exit(1)
+        hx = lambda b: " ".join("%02X" % c for c in b)
+        vin = b"SALLDHMF7XA" + bytes([0x12, 0x34, 0x56]) + bytes(range(1, 26))
+        names = open(TEST_DIR + "/ecunames").read().strip().encode() if os.path.exists(TEST_DIR + "/ecunames") else b"MAP00042FUEL0007H123"
+        ans = {"21 32": "61 32 " + hx(names),
+               "1A 87": "5A 87 " + hx(vin) if mode == "nnn" else "7F 1A 12",
+               "1A 9A": "5A 9A " + hx(b"NNN" + bytes([0x00, 0x01, 0x20]))}[req]
+        print(json.dumps({"request": req, "answers": [ans]}, indent=2))
+        sys.exit(0)
+    st = open(TEST_DIR + "/pedal").read().split()
+    if st[0] == "dead":
+        print("Error: no answer from the car (fast init got nothing back)", file=sys.stderr); sys.exit(1)
+    print(json.dumps({"connected": True, "profile": "land-rover-td5"}, indent=2))
+    print(json.dumps({"request": "21 1E", "answers": ["61 1E %s %s" % (st[0], st[1])]}, indent=2))
+    sys.exit(0)
+print("fake openhood", sys.argv[1:], flush=True)
+MODE = open(TEST_DIR + "/gaugemode").read().strip() if os.path.exists(TEST_DIR + "/gaugemode") else "live"
+def vals(t):
+    rpm = 780 + 1700 * (1 + math.sin(t / 2.3)) + (900 if math.sin(t / 5) > 0.7 else 0)
+    return {"rpm": round(rpm), "boost": round(max(0, (rpm - 1200) / 2300) * 1.35, 2), "speed": round(30 + 20 * math.sin(t / 7)),
+            "coolant": 88, "fuelTemp": 34, "airTemp": 21, "maf": round(rpm / 9), "battery": 13.9,
+            "brake": 1 if math.sin(t / 1.7) > 0.6 else 0, "clutch": 0, "pedal": round(0.3 + 4.4 * max(0, math.sin(t / 2.3)), 2),
+            "pedalSupply": 5.02, "idleError": -12, "fuel": round(6 + rpm / 120, 1), "ambientKpa": 101.2,
+            "balance1": 2, "balance2": -1, "balance3": 6, "balance4": 0, "balance5": -3}
+def pedal_frame(t):
+    p1 = int((0.3 + 4.4 * max(0, math.sin(t / 2.3))) * 1000); p2 = 5000 - p1; p3 = p2 - 20
+    data = [0x61, 0x1B] + [b for w in (p1, p2, p3, 0, 5020) for b in (w >> 8, w & 255)]
+    frame = [0x80 | len(data), 0xF1, 0x13] + data
+    frame.append(sum(frame) & 255)
+    return " ".join("%02X" % x for x in frame)
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.headers.get("Host") not in ("127.0.0.1:4848", "localhost:4848"):
+            self.send_response(403); self.end_headers(); return
+        if self.path == "/events":
+            self.send_response(200); self.send_header("Content-Type", "text/event-stream"); self.end_headers()
+            send = lambda e: (self.wfile.write(b"data: " + json.dumps(e).encode() + b"\n\n"), self.wfile.flush())
+            send({"type": "control", "token": "abc"})
+            if MODE == "refused":
+                # like openhood's watch loop: connecting, then refused, every 5 s (2 s here)
+                while True:
+                    send({"type": "state", "state": {"status": "connecting", "error": None, "values": {}, "unavailable": [], "faults": None}, "traffic": []})
+                    send({"type": "state", "state": {"status": "failed", "error": "The engine ECU still has the last session open. Wait 15 seconds and connect again.", "values": {}, "unavailable": [], "faults": None}, "traffic": []})
+                    time.sleep(2)
+            if MODE == "failed":
+                send({"type": "state", "state": {"status": "failed", "error": "no answer after fast init", "values": {}, "unavailable": [], "faults": None}, "traffic": []})
+                while True: time.sleep(5); self.wfile.write(b": still here\n\n"); self.wfile.flush()
+            send({"type": "state", "state": {"status": "connected", "error": None, "values": {}, "unavailable": [], "faults": [{"code": "P0105"}, {"code": "x"}]}, "traffic": []})
+            t0 = time.time()
+            n = 0
+            while True:
+                t = time.time() - t0; n += 1
+                v = vals(t)
+                if n % 25 == 0: v["coolant"] = 429.0   # the kind of glitch a KKL cable passes on
+                send({"type": "values", "values": v})
+                send({"type": "traffic", "line": "%.3f -> 82 13 F1 21 1B C2" % t})
+                send({"type": "traffic", "line": "%.3f <- %s" % (t, pedal_frame(t))})
+                time.sleep(0.3)
+            return
+        b=b"<html><body style='font:30px sans-serif'>FAKE OPENHOOD WATCH</body></html>"
+        self.send_response(200); self.send_header("Content-Type","text/html"); self.send_header("Content-Length",str(len(b))); self.end_headers(); self.wfile.write(b)
+    def log_message(self,*a): pass
+class S(socketserver.ThreadingMixIn, http.server.HTTPServer): daemon_threads = True; allow_reuse_address = True
+S(("127.0.0.1",4848),H).serve_forever()

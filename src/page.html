@@ -1,0 +1,1642 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Td5 tools</title>
+<style>
+/*FONTS*/
+  /* Daylight palette taken from the truck: bare aluminium panels, Bronze Green, and the dash's
+     tell-tale lamps. Colour only ever means status; everything else stays alloy and bronze. */
+  :root { color-scheme:light;
+    --paper:#ffffff; --alloy:#e8ece7; --alloy-press:#d9dfd8; --rivet:#b5beb4;
+    --bronze:#2d3e33; --bronze-press:#1f2c24; --muted:#56615a;
+    --go:#1e8449; --go-wash:#dff1e5;
+    --amber:#f0a020; --amber-ink:#8a4b00; --amber-wash:#fff0d6;
+    --stop:#c62d22; --stop-wash:#fbe3e0; }
+  * { box-sizing:border-box; }
+  html, body { margin:0; height:100%; background:var(--paper); color:var(--bronze);
+               font:16px/1.4 "Fira Sans", "DejaVu Sans", sans-serif; user-select:none; -webkit-user-select:none; }
+  body { display:flex; flex-direction:column; }
+  button { font:inherit; color:inherit; cursor:pointer; -webkit-tap-highlight-color:transparent; }
+  button:disabled { opacity:.45; cursor:default; }
+  :focus-visible { outline:3px solid var(--amber); outline-offset:2px; }
+  code, pre { font-family:"DejaVu Sans Mono", "Liberation Mono", monospace; }
+  [hidden] { display:none !important; }
+
+  /* ---- header: screen switcher, status lamps, screen and power ---- */
+  header { flex:0 0 auto; display:flex; align-items:center; gap:8px; padding:7px 10px;
+           background:var(--alloy); border-bottom:4px solid var(--bronze); }
+  .seg { flex:none; display:flex; border:2px solid var(--bronze); border-radius:10px; overflow:hidden;
+         background:var(--paper); }
+  .seg button { min-height:44px; padding:0 13px; border:0; border-left:2px solid var(--bronze);
+                background:transparent; font-weight:700; white-space:nowrap; }
+  .seg button:first-child { border-left:0; }
+  .seg button[aria-pressed="true"], .seg button[aria-current="page"] { background:var(--bronze); color:#fff; }
+  .seg button:active { background:var(--alloy-press); }
+  /* Laid out right to left and wrapping, so lamps that don't fit drop out whole, least important first. */
+  #chips { flex:1; min-width:0; height:40px; display:flex; flex-direction:row-reverse; flex-wrap:wrap;
+           align-content:flex-start; align-items:center; gap:4px 2px; padding-top:2px; overflow:hidden; }
+  .chip { flex:0 0 auto; display:inline-flex; align-items:center; gap:7px; height:36px; padding:0 9px;
+          border:0; border-radius:18px; background:transparent; font-size:14px; font-weight:500;
+          white-space:nowrap; max-width:190px; }
+  button.chip { border:2px solid var(--rivet); background:var(--paper); }
+  .chip span { overflow:hidden; text-overflow:ellipsis; }
+  .chip::before { content:""; flex:0 0 10px; height:10px; border-radius:50%; background:var(--rivet); }
+  .chip.ok::before { background:var(--go); box-shadow:0 0 0 3px var(--go-wash); }
+  .chip.accent::before { background:var(--bronze); }
+  .chip.amber { color:var(--amber-ink); font-weight:700; }
+  .chip.amber::before { background:var(--amber); box-shadow:0 0 0 3px var(--amber-wash); }
+  .chip.bad { color:#fff; background:var(--stop); border-color:var(--stop); font-weight:700; }
+  .chip.bad::before { background:#fff; }
+  .chip.bare { font-size:17px; font-weight:700; font-variant-numeric:tabular-nums; padding:0 6px; }
+  .chip.bare::before { display:none; }
+  .hbtn { flex:none; display:inline-flex; align-items:center; gap:7px; min-height:44px; padding:0 11px;
+          border:2px solid var(--rivet); border-radius:10px; background:var(--paper); font-weight:700;
+          white-space:nowrap; font-variant-numeric:tabular-nums; }
+  .hbtn svg { flex:none; }
+  .hbtn:active { background:var(--alloy-press); }
+  #power { color:var(--stop); border-color:#e6a39d; }
+  #power.armed { color:#fff; background:var(--stop); border-color:var(--stop); }
+
+  /* ---- shared pieces ---- */
+  main { flex:1; position:relative; min-height:0; }
+  iframe { position:absolute; inset:0; width:100%; height:100%; border:0; background:#fff; }
+  .panel { position:absolute; inset:0; overflow:auto; padding:14px 22px 16px; }
+  h1 { margin:0; font-size:26px; font-weight:800; letter-spacing:-.01em; line-height:1.15; }
+  .note { margin:0; color:var(--muted); font-size:15px; }
+  .btn { min-height:48px; padding:0 18px; border:2px solid var(--rivet); border-radius:10px;
+         background:var(--paper); font-weight:700; white-space:nowrap; }
+  .btn:active { background:var(--alloy-press); }
+  .btn.primary { background:var(--bronze); border-color:var(--bronze); color:#fff; }
+  .btn.primary:active { background:var(--bronze-press); }
+  .btn.quiet { border-color:transparent; background:transparent; color:var(--bronze);
+               text-decoration:underline; text-decoration-thickness:2px; text-underline-offset:4px; }
+  .row { display:flex; gap:10px; flex-wrap:wrap; justify-content:center; }
+  pre { margin:0; max-height:220px; overflow:auto; text-align:left; background:var(--alloy);
+        border-radius:8px; padding:10px 12px; font-size:12px; line-height:1.45; white-space:pre-wrap;
+        user-select:text; -webkit-user-select:text; }
+
+  /* Tell-tale lamps: off is alloy, lit is the status colour with a halo, like a lamp in the dash. */
+  .lamp { display:grid; place-items:center; min-height:56px; padding:4px 8px; border-radius:8px;
+          border:2px solid var(--rivet); background:var(--alloy); color:var(--muted);
+          font-size:15px; font-weight:800; line-height:1.1; text-align:center; }
+  .lamp.pass { background:var(--go); border-color:var(--go); color:#fff; box-shadow:0 0 0 5px var(--go-wash); }
+  .lamp.check { background:var(--amber); border-color:var(--amber); color:var(--bronze); box-shadow:0 0 0 5px var(--amber-wash); }
+  .lamp.fail { background:var(--stop); border-color:var(--stop); color:#fff; box-shadow:0 0 0 5px var(--stop-wash); }
+  .lamp.sm { min-height:28px; padding:2px 10px; border-radius:6px; font-size:13px; box-shadow:none; }
+  .busy { animation:blink 1.4s steps(1, end) infinite; }
+  @keyframes blink { 50% { background:var(--alloy); border-color:var(--rivet); color:var(--muted); box-shadow:none; } }
+  @media (prefers-reduced-motion: reduce) { .busy { animation:none; } }
+
+  /* ---- home ---- */
+  #chooser { display:flex; flex-direction:column; gap:12px; }
+  .home-grid { flex:1; display:grid; grid-template-columns:1.45fr 1fr; gap:24px; min-height:0; }
+  .group { display:flex; flex-direction:column; gap:10px; min-height:0; }
+  .group > h2 { margin:0; font-size:15px; font-weight:700; color:var(--muted); }
+  .tools { flex:1; display:grid; grid-template-columns:1fr 1fr; gap:12px; }
+  .tiles-col { flex:1; display:flex; flex-direction:column; gap:12px; min-height:0; }
+  .tile { position:relative; display:flex; flex-direction:column; align-items:flex-start; gap:4px;
+          min-height:0; padding:14px 16px; border:2px solid var(--rivet); border-radius:12px;
+          background:var(--alloy); text-align:left; }
+  .tile:active { background:var(--alloy-press); border-color:var(--bronze); }
+  .tile.running { border-color:var(--go); }
+  .tile b { font-size:27px; font-weight:800; line-height:1.1; letter-spacing:-.01em; }
+  .tile .sub { font-size:14px; font-weight:500; color:var(--muted); }
+  .tile .desc { margin-top:10px; font-size:15px; }
+  .tile .go { margin-top:auto; align-self:stretch; display:flex; align-items:center; justify-content:center;
+              min-height:48px; border-radius:8px; background:var(--bronze); color:#fff; font-size:17px; font-weight:700; }
+  .tile:active .go { background:var(--bronze-press); }
+  .tile .lamp { position:absolute; top:12px; right:12px; }
+  .tag { margin-top:8px; padding:2px 9px; border:2px solid currentColor; border-radius:6px;
+         font-size:13px; font-weight:700; background:var(--paper); }
+  .tag.ro { color:var(--go); }  .tag.rw { color:var(--amber-ink); }
+  .tests { flex:1; display:flex; flex-direction:column; gap:12px; }
+  .test { flex:1; display:grid; grid-template-columns:112px 1fr; align-items:center; gap:16px;
+          padding:12px 16px 12px 12px; border:2px solid var(--rivet); border-radius:12px;
+          background:var(--paper); text-align:left; }
+  .test:active { background:var(--alloy); border-color:var(--bronze); }
+  .test .lamp { min-height:88px; font-size:17px; }
+  .test b { display:block; font-size:21px; font-weight:800; }
+  .test .desc { display:block; margin-top:2px; font-size:14px; color:var(--muted); }
+  .home-foot { display:flex; align-items:center; gap:8px; padding-top:10px; border-top:2px solid var(--alloy); }
+  .home-foot .note { flex:1; }
+
+  /* ---- work screens: brake test and ABS check ---- */
+  .work { display:flex; flex-direction:column; align-items:center; gap:10px; }
+  .work > * { width:min(920px, 100%); }
+  .panel-head { display:grid; grid-template-columns:1fr auto 1fr; align-items:center; gap:12px; }
+  .panel-head > :last-child { justify-self:end; }
+  .panel-head > :first-child { justify-self:start; }
+  .pre { display:flex; flex-wrap:wrap; justify-content:center; gap:8px; margin:0; padding:0; list-style:none; }
+  .pre li { display:inline-flex; align-items:center; gap:7px; padding:4px 12px; border-radius:16px;
+            background:var(--alloy); font-size:14px; font-weight:500; }
+  .pre li::before { content:""; width:7px; height:7px; border-radius:50%; background:var(--bronze); }
+  .work > .note { text-align:center; }
+
+  .steps { margin:0; padding:0; list-style:none; display:flex; flex-direction:column; gap:8px; }
+  .step { display:grid; grid-template-columns:36px 1fr auto 104px; align-items:center; gap:14px;
+          min-height:62px; padding:6px 8px 6px 12px; border:2px solid var(--rivet); border-radius:12px; }
+  .step.done { background:var(--alloy); border-color:var(--alloy); }
+  .step .n { width:32px; height:32px; border-radius:50%; display:grid; place-items:center;
+             border:2px solid var(--bronze); font-weight:800; font-variant-numeric:tabular-nums; }
+  .step.done .n { background:var(--bronze); color:#fff; }
+  .step b { display:block; font-size:18px; font-weight:700; }
+  .step small { display:block; color:var(--muted); font-size:14px; }
+  .step .btn { min-height:46px; width:100%; padding:0 10px; }
+  .readout { display:flex; flex-direction:column; align-items:flex-end; gap:3px; }
+  .readout .pair { display:flex; gap:6px; }
+  .readout small { font-size:12px; }
+  .mini { display:inline-flex; align-items:center; gap:6px; height:28px; padding:0 10px; border-radius:6px;
+          border:2px solid var(--rivet); background:var(--paper); font-size:13px; font-weight:700; color:var(--muted); }
+  .mini::before { content:""; width:8px; height:8px; border-radius:50%; background:var(--rivet); }
+  .mini.on { background:var(--bronze); border-color:var(--bronze); color:#fff; }
+  .mini.on::before { background:#fff; }
+
+  .verdict { display:grid; grid-template-columns:150px 1fr; align-items:start; gap:18px; padding:14px;
+             border:2px solid var(--rivet); border-radius:12px; background:var(--paper); text-align:left; }
+  .verdict .lamp { min-height:92px; font-size:24px; letter-spacing:-.01em; }
+  .verdict .body { min-width:0; }
+  .verdict .lead { margin:0 0 6px; font-size:17px; font-weight:500; }
+  .verdict ul { margin:0; padding-left:20px; }
+  .verdict li { margin:2px 0; }
+  .verdict .fine { margin:8px 0 0; color:var(--muted); font-size:13px; }
+  .verdict h3 { margin:10px 0 4px; font-size:15px; font-weight:700; color:var(--muted); }
+  .verdict h3:first-child { margin-top:0; }
+  .faults { list-style:none; margin:0; padding:0; }
+  .faults li { display:flex; align-items:baseline; gap:10px; margin:3px 0; font-size:16px; }
+  .faults .code { flex:none; min-width:58px; padding:1px 7px; border-radius:6px; background:var(--alloy);
+                  font-weight:700; font-variant-numeric:tabular-nums; text-align:center; }
+  .faults li.hl { font-weight:700; }
+  .faults li.hl .code { background:var(--amber); }
+  .hint { margin:8px 0 0; padding:6px 10px; border-left:4px solid var(--amber); background:var(--amber-wash);
+          border-radius:0 8px 8px 0; font-size:14px; }
+  /* ---- ABS tools ---- */
+  .abs-actions { display:flex; align-items:center; gap:10px; }
+  .abs-actions .note { flex:1; }
+  .abs-actions .btn { min-height:44px; padding:0 14px; }
+  .btn.danger { border-color:var(--stop); color:var(--stop); }
+  .btn.danger.solid { background:var(--stop); color:#fff; }
+  .confirm { display:grid; grid-template-columns:150px 1fr; gap:18px; padding:16px; border-radius:12px;
+             border:2px solid var(--amber); background:var(--amber-wash); }
+  .confirm.danger { border-color:var(--stop); background:var(--stop-wash); }
+  .confirm ol { margin:0; padding-left:22px; font-size:16px; }
+  .confirm li { margin:4px 0; }
+  .confirm .fine { margin:10px 0 0; font-size:13px; color:var(--muted); }
+  .live { display:grid; grid-template-columns:1.15fr 1fr; gap:12px; flex:1; min-height:0; }
+  .card { border:2px solid var(--rivet); border-radius:12px; padding:10px 14px; min-width:0; }
+  .card h3 { margin:0 0 6px; font-size:15px; color:var(--muted); }
+  .card + .card { margin-top:0; }
+  .wheels { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+  .wheel { padding:4px 10px; border-radius:10px; background:var(--alloy); }
+  .wheel small { display:block; color:var(--muted); font-size:13px; font-weight:500; }
+  .wheel b { font-size:20px; font-variant-numeric:tabular-nums; }
+  .wheel.warn { background:var(--amber); }
+  .wheel .spin { display:flex; justify-content:space-between; gap:6px; font-size:13px; color:var(--muted); }
+  .wheel .turned { color:var(--go); font-weight:700; }
+  .wheel.turning { box-shadow:inset 0 0 0 2px var(--go); }
+  .changes { list-style:none; margin:6px 0 0; padding:0; font-size:14px; }
+  .changes li { display:flex; gap:8px; margin:2px 0; }
+  .changes .at { color:var(--muted); font-variant-numeric:tabular-nums; min-width:38px; }
+  .changes .came { color:var(--stop); font-weight:700; }
+  .changes .went { color:var(--go); font-weight:700; }
+  .kv { display:flex; justify-content:space-between; gap:10px; margin:4px 0; font-size:15px; }
+  .kv b { font-variant-numeric:tabular-nums; }
+  .bitsraw { font-family:ui-monospace, monospace; font-size:14px; }
+  details { border:2px solid var(--alloy); border-radius:10px; }
+  summary { min-height:40px; display:flex; align-items:center; padding:0 12px; font-weight:700; color:var(--muted); cursor:pointer; }
+  details pre { border-radius:0 0 8px 8px; }
+
+  /* ---- gauges ---- */
+  #gauges { display:flex; flex-direction:column; gap:8px; padding:10px 18px 12px; }
+  .g-bar { display:flex; align-items:center; gap:8px; min-height:44px; }
+  .g-bar .seg button { min-height:40px; padding:0 12px; }
+  .g-bar .state { flex:1; min-width:0; display:flex; align-items:center; gap:9px; font-size:14px; font-weight:500; line-height:1.25; }
+  .g-page { flex:1; min-height:0; }
+  #g-drive { display:grid; grid-template-columns:450px 1fr; gap:0 22px; }
+  #g-rec.on { background:var(--stop); border-color:var(--stop); color:#fff; font-variant-numeric:tabular-nums; }
+  #g-rec.on::before { content:""; display:inline-block; width:10px; height:10px; margin-right:8px; border-radius:50%;
+                      background:#fff; vertical-align:middle; }
+  .g-bar .state::before { content:""; flex:0 0 12px; height:12px; border-radius:50%; background:var(--rivet); }
+  .g-bar .state.ok::before { background:var(--go); box-shadow:0 0 0 4px var(--go-wash); }
+  .g-bar .state.amber { color:var(--amber-ink); }
+  .g-bar .state.amber::before { background:var(--amber); box-shadow:0 0 0 4px var(--amber-wash); }
+  .g-bar .state.bad { color:var(--stop); font-weight:700; }
+  .g-bar .state.bad::before { background:var(--stop); box-shadow:0 0 0 4px var(--stop-wash); }
+  .g-bar .btn { min-height:40px; }
+  .tach { align-self:center; width:100%; height:auto; display:block; }
+  .g-right { display:flex; flex-direction:column; justify-content:center; gap:12px; min-width:0; }
+  .arcs { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
+  .arcs svg { width:100%; height:auto; display:block; }
+  .g-tiles { display:grid; grid-template-columns:repeat(3, 1fr); gap:8px; }
+  .g-tile { padding:8px 12px 9px; border-radius:10px; background:var(--alloy); min-width:0; }
+  .g-tile .k { display:block; font-size:13px; font-weight:500; color:var(--muted); }
+  .g-tile .v { font-size:27px; font-weight:800; line-height:1.1; font-variant-numeric:tabular-nums; }
+  .g-tile .u { font-size:14px; font-weight:500; color:var(--muted); margin-left:3px; }
+  .g-tile .s { display:block; font-size:12px; color:var(--muted); line-height:1.25; margin-top:1px; }
+  .g-tile.warn .s { color:var(--amber-ink); font-weight:700; }
+  .g-tile.warn .v { color:var(--amber-ink); }
+  .g-tile.hot .v { color:var(--stop); }
+  .g-tile.pedals { display:flex; align-items:center; gap:8px; }
+  .g-tile.pedals { padding:8px; gap:6px; }
+  .g-tile.pedals .mini { flex:1; min-width:0; justify-content:center; height:42px; padding:0 6px; font-size:14px; }
+  .dial-face { fill:var(--paper); stroke:var(--bronze); stroke-width:4; }
+  .dial-tick { stroke:var(--bronze); stroke-linecap:round; }
+  .dial-num { fill:var(--bronze); font-weight:800; text-anchor:middle; dominant-baseline:central; }
+  .dial-red { fill:none; stroke:var(--stop); }
+  .dial-track { fill:none; stroke:var(--alloy); stroke-linecap:round; }
+  .dial-fill { fill:none; stroke:var(--bronze); stroke-linecap:round; transition:stroke-dasharray .3s ease-out; }
+  .dial-fill.hot { stroke:var(--stop); }
+  .dial-val { fill:var(--bronze); font-weight:800; text-anchor:middle; font-variant-numeric:tabular-nums; }
+  .dial-val.hot { fill:var(--stop); }
+  .dial-unit, .dial-lbl, .dial-end { fill:var(--muted); text-anchor:middle; }
+  .dial-lbl { font-weight:700; }
+  .needle { transform-box:view-box; transform-origin:200px 200px; transition:transform .3s cubic-bezier(.3,.7,.4,1); }
+  .peak { fill:var(--amber); stroke:var(--bronze); stroke-width:1.5; transform-box:view-box; }
+  .peak-line { stroke:var(--amber); stroke-width:5; stroke-linecap:round; transform-box:view-box; }
+
+  /* engine check page */
+  #g-check { display:flex; flex-direction:column; gap:8px; overflow:auto; }
+  .ec-grid { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
+  .ec-card { padding:8px 14px 8px; border:2px solid var(--alloy); border-radius:12px; min-width:0; }
+  .ec-card h2 { margin:0 0 4px; font-size:17px; font-weight:800; }
+  .ec-card svg { display:block; width:100%; height:auto; max-height:168px; }
+  .ec-note { margin:4px 0 0; font-size:14px; line-height:1.3; }
+  .ec-note.warn { color:var(--amber-ink); font-weight:700; }
+  .tracks { display:flex; flex-direction:column; gap:9px; margin-top:8px; }
+  .track { display:grid; grid-template-columns:64px 1fr 66px; align-items:center; gap:10px; }
+  .track .k { font-size:14px; font-weight:700; color:var(--muted); }
+  .track .bar { height:18px; border-radius:9px; background:var(--alloy); overflow:hidden; }
+  .track .bar i { display:block; height:100%; width:0; background:var(--bronze); border-radius:9px; transition:width .25s ease-out; }
+  .track .v { font-size:18px; font-weight:800; text-align:right; font-variant-numeric:tabular-nums; }
+  .track.warn .v { color:var(--amber-ink); }
+  .ec-tiles { display:grid; grid-template-columns:repeat(4, 1fr); gap:8px; }
+  .ec-tiles .g-tile .v { font-size:24px; }
+  .ec-tiles .wide2 { grid-column:span 2; }
+  .linkbtn { float:right; min-height:30px; padding:0 10px; border:2px solid var(--rivet); border-radius:8px;
+             background:var(--paper); font-size:13px; font-weight:700; }
+  @media (prefers-reduced-motion: reduce) { .track .bar i { transition:none; } }
+  @media (prefers-reduced-motion: reduce) { .needle, .dial-fill { transition:none; } }
+  .tile.wide { min-height:0; flex-direction:row; align-items:center; gap:16px; padding:12px 14px; }
+  .tile.wide .go { margin:0 0 0 auto; align-self:center; min-width:120px; padding:0 18px; }
+  .tile.wide svg { flex:none; }
+
+  /* ---- message and network ---- */
+  .center { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:14px; text-align:center; }
+  .center > * { max-width:min(760px, 100%); }
+  .center pre { width:min(900px, 100%); max-width:none; }
+  dl { display:grid; grid-template-columns:auto 1fr; gap:0; margin:0; width:min(640px, 100%); text-align:left;
+       border:2px solid var(--alloy); border-radius:12px; overflow:hidden; }
+  dt, dd { margin:0; padding:9px 14px; border-top:2px solid var(--alloy); }
+  dt:first-of-type, dd:first-of-type { border-top:0; }
+  dt { color:var(--muted); background:var(--alloy); font-weight:500; }
+  dd { font-weight:700; user-select:text; -webkit-user-select:text; overflow-wrap:anywhere; }
+  .ecu-list { width:100%; margin:2px 0 0; }
+  .ecu-list dt, .ecu-list dd { padding:7px 12px; }
+  .ecu-list dd { font-size:18px; letter-spacing:.02em; }
+  .muted { color:var(--muted); font-weight:400; font-size:15px; letter-spacing:0; }
+</style>
+</head>
+<body>
+<header>
+  <nav class="seg" aria-label="Screens">
+    <button type="button" id="home" aria-current="page">Home</button>
+    <button type="button" id="gauges-nav">Gauges</button>
+    <button type="button" data-tool="d2" aria-pressed="false">Dashboard</button>
+    <button type="button" data-tool="openhood" aria-pressed="false">openhood</button>
+  </nav>
+  <div id="chips">
+    <button type="button" class="chip" id="chip-rec" hidden><span></span></button>
+    <span class="chip" id="chip-cable" hidden><span></span></span>
+    <button type="button" class="chip" id="chip-power" hidden><span></span></button>
+    <span class="chip" id="chip-temp" hidden><span></span></span>
+    <button type="button" class="chip" id="chip-net" hidden><span></span></button>
+    <span class="chip bare" id="chip-clock"><span></span></span>
+  </div>
+  <button type="button" class="hbtn" id="bright" hidden aria-label="Screen brightness">
+    <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+      <circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2.6M12 18.9v2.6M2.5 12h2.6M18.9 12h2.6M5.3 5.3l1.8 1.8M16.9 16.9l1.8 1.8M5.3 18.7l1.8-1.8M16.9 7.1l1.8-1.8"/>
+    </svg><span id="bright-val"></span>
+  </button>
+  <button type="button" class="hbtn" id="power">
+    <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round">
+      <path d="M12 3v8.5"/><path d="M6.6 6.6a7.6 7.6 0 1 0 10.8 0"/>
+    </svg><span class="lbl">Power off</span>
+  </button>
+</header>
+<main>
+  <section id="chooser" class="panel">
+    <div class="home-grid">
+      <div class="group">
+        <h2>Live data</h2>
+        <div class="tiles-col">
+        <button type="button" class="tile wide" id="open-gauges">
+          <svg width="64" height="64" viewBox="0 0 64 64" aria-hidden="true">
+            <circle cx="32" cy="32" r="29" fill="#fff" stroke="currentColor" stroke-width="3"/>
+            <path d="M14 46 A21 21 0 1 1 50 46" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-dasharray="2 6.2"/>
+            <path d="M44.4 17 A21 21 0 0 1 50 46" fill="none" stroke="#c62d22" stroke-width="4"/>
+            <path d="M32 32 L20 18" stroke="currentColor" stroke-width="4" stroke-linecap="round"/>
+            <circle cx="32" cy="32" r="4.5" fill="currentColor"/>
+          </svg>
+          <span><b>Gauges</b><span class="sub" style="display:block">Rev counter, boost, coolant and more, live from the engine ECU.</span></span>
+          <span class="go">Show</span>
+        </button>
+        <div class="tools">
+          <button type="button" class="tile" data-tool="d2">
+            <span class="lamp sm pass" data-running="d2" hidden>Running</span>
+            <b>Dashboard</b>
+            <span class="sub">discovery2-diag</span>
+            <span class="tag rw">Can clear faults</span>
+            <span class="desc">Live data, faults and tests on one touch screen. Built on Discovery 2s.</span>
+            <span class="go" data-go="d2">Start</span>
+          </button>
+          <button type="button" class="tile" data-tool="openhood">
+            <span class="lamp sm pass" data-running="openhood" hidden>Running</span>
+            <b>openhood</b>
+            <span class="sub">Engine ECU</span>
+            <span class="tag ro">Read-only</span>
+            <span class="desc">Faults and live data, brake pedal included. Tested on a 1999 Defender.</span>
+            <span class="go" data-go="openhood">Start</span>
+          </button>
+        </div>
+        </div>
+      </div>
+      <div class="group">
+        <h2>Checks</h2>
+        <div class="tests">
+          <button type="button" class="test" id="open-brake">
+            <span class="lamp" id="lamp-brake">Not run</span>
+            <span><b>Brake switch test</b><span class="desc">Four pedal readings through the engine ECU.</span></span>
+          </button>
+          <button type="button" class="test" id="open-abs">
+            <span class="lamp" id="lamp-abs">Not run</span>
+            <span><b>ABS check</b><span class="desc">Wabco faults, live view, clear codes, pump run.</span></span>
+          </button>
+          <button type="button" class="test" id="open-ecu">
+            <span class="lamp" id="lamp-ecu">Not read</span>
+            <span><b>ECU info</b><span class="desc">Map and tune names, part number. Read once and kept.</span></span>
+          </button>
+        </div>
+      </div>
+    </div>
+    <div class="home-foot">
+      <p class="note" id="running"></p>
+      <button type="button" class="btn" id="stop" hidden>Stop it</button>
+      <button type="button" class="btn quiet" id="open-net">Network and SSH</button>
+      <button type="button" class="btn quiet" id="update">Update tools</button>
+    </div>
+  </section>
+
+  <section id="gauges" class="panel" hidden>
+    <div class="g-bar">
+      <nav class="seg" aria-label="Gauge pages">
+        <button type="button" data-gpage="drive" aria-pressed="true">Driving</button>
+        <button type="button" data-gpage="check" aria-pressed="false">Engine check</button>
+      </nav>
+      <span class="state" id="g-state">Starting openhood…</span>
+      <button type="button" class="btn" id="g-rec">Record</button>
+      <button type="button" class="btn" id="g-faults" hidden></button>
+      <button type="button" class="btn" id="g-retry" hidden>Try again</button>
+      <button type="button" class="btn" id="g-values">All values</button>
+    </div>
+    <div class="g-page" id="g-drive">
+    <svg class="tach" id="tach" viewBox="0 0 400 400" role="img" aria-label="Rev counter"></svg>
+    <div class="g-right">
+      <div class="arcs">
+        <svg id="g-boost" viewBox="0 0 200 176" role="img" aria-label="Boost"></svg>
+        <svg id="g-coolant" viewBox="0 0 200 176" role="img" aria-label="Coolant temperature"></svg>
+      </div>
+      <div class="g-tiles">
+        <div class="g-tile" id="t-speed"><span class="k">Road speed</span><span class="v">-</span><span class="u">mph</span></div>
+        <div class="g-tile" id="t-battery"><span class="k">Battery</span><span class="v">-</span><span class="u">V</span></div>
+        <div class="g-tile" id="t-airTemp"><span class="k">Intake air</span><span class="v">-</span><span class="u">°C</span></div>
+        <div class="g-tile" id="t-fuelTemp"><span class="k">Fuel temp</span><span class="v">-</span><span class="u">°C</span></div>
+        <div class="g-tile" id="t-fueluse"><span class="k">Fuel use, estimate</span><span class="v">-</span><span class="u"></span><small class="s"></small></div>
+        <div class="g-tile pedals"><span class="mini" id="p-brake">Brake</span><span class="mini" id="p-clutch">Clutch</span></div>
+      </div>
+    </div>
+    </div>
+    <div class="g-page" id="g-check" hidden>
+      <div class="ec-grid">
+        <section class="ec-card">
+          <h2>Injector balance</h2>
+          <svg id="ec-balance" viewBox="0 0 440 196" role="img" aria-label="Injector balance, cylinders 1 to 5"></svg>
+          <p class="ec-note" id="ec-balance-note"></p>
+        </section>
+        <section class="ec-card">
+          <h2>Accelerator pedal</h2>
+          <div class="tracks">
+            <div class="track" id="tr-pedal"><span class="k">Track 1</span><span class="bar"><i></i></span><span class="v">-</span></div>
+            <div class="track" id="tr-pedal2"><span class="k">Track 2</span><span class="bar"><i></i></span><span class="v">-</span></div>
+            <div class="track" id="tr-pedal3"><span class="k">Track 3</span><span class="bar"><i></i></span><span class="v">-</span></div>
+            <div class="track" id="tr-pedalSupply"><span class="k">Supply</span><span class="bar"><i></i></span><span class="v">-</span></div>
+          </div>
+          <p class="ec-note" id="ec-pedal-note"></p>
+        </section>
+      </div>
+      <div class="ec-tiles">
+        <div class="g-tile" id="e-idle"><span class="k">Idle speed error</span><span class="v">-</span><span class="u">rpm</span><small class="s">Near 0 at a warm idle</small></div>
+        <div class="g-tile wide2" id="e-fuelcool"><span class="k">Fuel temp against coolant</span><span class="v">-</span><small class="s"></small></div>
+        <div class="g-tile" id="e-peaks"><button type="button" class="linkbtn" id="peak-reset">Reset</button><span class="k">Peaks</span><span class="v">-</span><small class="s"></small></div>
+        <div class="g-tile" id="e-maf"><span class="k">Air mass</span><span class="v">-</span><span class="u">kg/h</span></div>
+        <div class="g-tile" id="e-fuel"><span class="k">Fuel injected</span><span class="v">-</span><span class="u">mg</span><small class="s">Per stroke, per cylinder</small></div>
+        <div class="g-tile" id="e-amb"><span class="k">Air pressure</span><span class="v">-</span><span class="u">kPa</span></div>
+        <div class="g-tile" id="e-dropped"><span class="k">Glitches ignored</span><span class="v">0</span><small class="s">Impossible readings from the cable</small></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="network" class="panel center" hidden>
+    <h1>Network and SSH</h1>
+    <dl id="net-list"></dl>
+    <p class="note" id="net-note"></p>
+    <div class="row">
+      <button type="button" class="btn primary" id="hotspot-toggle" hidden></button>
+      <button type="button" class="btn back">Back</button>
+    </div>
+  </section>
+
+  <section id="brake" class="panel work" hidden>
+    <div class="panel-head">
+      <button type="button" class="btn back">Back</button>
+      <h1>Brake switch test</h1>
+      <button type="button" class="btn" id="bt-reset">Start again</button>
+    </div>
+    <ul class="pre"><li>Ignition on, engine off</li><li>Cable in</li><li>Keep the pedal still while it reads</li></ul>
+    <ol class="steps" id="bt-steps"></ol>
+    <div class="verdict" id="bt-verdict" hidden></div>
+  </section>
+
+  <section id="abs" class="panel work" hidden>
+    <div class="panel-head">
+      <button type="button" class="btn back">Back</button>
+      <h1>ABS check</h1>
+      <button type="button" class="btn primary" id="abs-run">Run check</button>
+    </div>
+    <ul class="pre"><li>Not driven since the key went on</li><li>Ignition on, engine off</li><li>Up to two minutes</li></ul>
+    <div class="abs-actions" id="abs-actions">
+      <p class="note">The check only reads. Clearing codes and running the pump ask first.</p>
+      <button type="button" class="btn" id="abs-live-btn">Live view</button>
+      <button type="button" class="btn" id="abs-clear-btn">Clear codes</button>
+      <button type="button" class="btn danger" id="abs-pump-btn">Run pump</button>
+    </div>
+    <div class="verdict" id="abs-out" hidden></div>
+    <details id="abs-raw-wrap" hidden><summary>Raw bytes</summary><pre id="abs-raw"></pre></details>
+  </section>
+
+  <section id="abstool" class="panel work" hidden>
+    <div class="panel-head">
+      <button type="button" class="btn" id="abstool-back">Back</button>
+      <h1 id="abstool-title">ABS</h1>
+      <button type="button" class="btn primary" id="abstool-go">Start</button>
+    </div>
+    <div id="abstool-body"></div>
+    <details id="abstool-raw-wrap" hidden><summary>Raw bytes</summary><pre id="abstool-raw"></pre></details>
+  </section>
+
+  <section id="abslive" class="panel work" hidden>
+    <div class="panel-head">
+      <button type="button" class="btn" id="abslive-back">Back</button>
+      <h1>ABS live</h1>
+      <button type="button" class="btn primary" id="abslive-go">Stop</button>
+    </div>
+    <p class="note" id="abslive-status">Waking the ABS unit…</p>
+    <div class="live">
+      <div class="card" id="abslive-faults"></div>
+      <div style="display:flex;flex-direction:column;gap:12px;min-width:0">
+        <div class="card" id="abslive-wheels"></div>
+        <div class="card" id="abslive-misc"></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="ecu" class="panel work" hidden>
+    <div class="panel-head">
+      <button type="button" class="btn back">Back</button>
+      <h1>ECU info</h1>
+      <button type="button" class="btn primary" id="ecu-run">Read</button>
+    </div>
+    <ul class="pre"><li>Ignition on, engine off</li><li>Cable in</li><li>Up to 30 seconds</li></ul>
+    <p class="note">Read-only. It reads once when you press Read and keeps the answer, so it adds nothing to the gauges' traffic.</p>
+    <div class="verdict" id="ecu-out" hidden></div>
+    <details id="ecu-raw-wrap" hidden><summary>Raw bytes</summary><pre id="ecu-raw"></pre></details>
+  </section>
+
+  <section id="message" class="panel center" hidden>
+    <h1 id="msg-title"></h1>
+    <p class="note" id="msg-text"></p>
+    <pre id="msg-log" hidden></pre>
+    <button type="button" class="btn primary" id="msg-back">Back</button>
+  </section>
+  <iframe id="view" title="Diagnostic tool" hidden></iframe>
+</main>
+<script>
+const $ = (s) => document.querySelector(s);
+const view = $("#view");
+const NAMES = { d2: "Dashboard", openhood: "openhood" };
+let poll = null, busy = false, lastHealth = null;
+let liveOn = false;  // the live ABS view has a session open on the Pi
+
+function show(which) {
+  for (const id of ["chooser", "gauges", "network", "brake", "abs", "abstool", "abslive", "ecu", "message"]) $("#" + id).hidden = which !== id;
+  // Leaving the live view ends its session with the ABS unit (the Pi also stops it after 15 s unseen).
+  if (which !== "abslive" && liveOn) { liveOn = false; api("/api/abstools/stop", "POST").catch(() => {}); }
+  view.hidden = which !== "view";
+  // The switcher shows where you are: Gauges, a tool while its screen is open, or Home for the rest.
+  const nav = which === "view" ? null : which === "gauges" ? "#gauges-nav" : "#home";
+  for (const id of ["#home", "#gauges-nav"]) {
+    if (id === nav) $(id).setAttribute("aria-current", "page"); else $(id).removeAttribute("aria-current");
+  }
+  if (which !== "view") setActive(null);
+}
+function setActive(tool) {
+  document.querySelectorAll("header [data-tool]").forEach((b) =>
+    b.setAttribute("aria-pressed", String(b.dataset.tool === tool)));
+}
+let msgBack = null;  // where the message screen's Back button goes; Home if not set
+function message(title, text, log, back) {
+  msgBack = back || null;
+  $("#msg-title").textContent = title;
+  $("#msg-text").textContent = text || "";
+  const pre = $("#msg-log");
+  pre.hidden = !log;
+  pre.textContent = log || "";
+  show("message");
+}
+function stopPolling() { if (poll) { clearInterval(poll); poll = null; } }
+function clearView() { view.removeAttribute("src"); delete view.dataset.src; }
+function esc(t) { const d = document.createElement("div"); d.textContent = t; return d.innerHTML; }
+function setLamp(el, [cls, text], extra = "") {
+  el.className = "lamp" + (extra ? " " + extra : "") + (cls ? " " + cls : "");
+  el.textContent = text;
+}
+
+async function api(path, method = "GET") {
+  const r = await fetch(path, { method, headers: method === "POST" ? { "X-Launcher": "1" } : {} });
+  let body = {};
+  try { body = await r.json(); } catch (e) {}
+  if (!r.ok) {
+    const err = new Error(body.error || `Request failed (${r.status}).`);
+    err.log = body.log || "";
+    throw err;
+  }
+  return body;
+}
+
+/* ---- tools ---- */
+function openTool(st) {
+  setActive(st.tool);
+  if (view.dataset.src !== st.url) { view.src = st.url; view.dataset.src = st.url; }
+  show("view");
+}
+
+async function launch(tool) {
+  if (busy) return;
+  busy = true;
+  stopPolling();
+  const name = NAMES[tool];
+  message(`Starting ${name}…`, "Stopping anything else on the cable first, so only one thing uses it.");
+  try {
+    await api(`/api/start/${tool}`, "POST");
+  } catch (e) {
+    busy = false;
+    message(`Couldn't start ${name}`, e.message);
+    return;
+  }
+  const started = Date.now();
+  poll = setInterval(async () => {
+    let st;
+    try { st = await api("/api/status"); } catch (e) { return; }
+    if (st.tool !== tool) { stopPolling(); busy = false; return; }
+    if (st.state === "ready") {
+      stopPolling(); busy = false; openTool(st);
+    } else if (st.state === "exited") {
+      stopPolling(); busy = false; setActive(null); clearView();
+      message(`${name} stopped`, `It exited with code ${st.code}. The end of its log:`, st.log);
+    } else if (Date.now() - started > 30000) {
+      stopPolling(); busy = false;
+      message(`${name} is taking a while`, "Still starting after 30 seconds. The end of its log:", st.log);
+    }
+  }, 500);
+}
+
+/* ---- home ---- */
+function brakeLamp(st) {
+  const v = st && st.verdict;
+  if (v) return [v.status, { pass: "Pass", check: "Check", fail: "Fail" }[v.status]];
+  if (st && Object.keys(st.results || {}).length) return ["", "Started"];
+  return ["", "Not run"];
+}
+const faultCount = (b) => (b && b.faults ? b.faults.length : 0);
+function absLamp(st) {
+  if (!st) return ["", "Not run"];
+  if (st.running) return ["check busy", "Checking"];
+  if (st.error) return ["check", "Didn't finish"];
+  const r = st.result;
+  if (!r) return ["", "Not run"];
+  if (r.blocked && r.blocked.length) return ["fail", "Stopped"];
+  if (!r.answered) return ["check", "No answer"];
+  const cur = faultCount(r.current), stored = faultCount(r.logged);
+  return cur ? ["fail", "Current faults"] : stored ? ["check", "Stored faults"] : ["pass", "No faults"];
+}
+
+async function goHome() {
+  stopPolling(); busy = false;
+  show("chooser");
+  const [st, bt, abs, ecu] = await Promise.all(["/api/status", "/api/braketest", "/api/abscheck", "/api/ecuinfo"]
+    .map((p) => api(p).catch(() => null)));
+  const running = st && st.tool && st.state !== "exited" ? st.tool : null;
+  $("#running").textContent = running ? `${NAMES[running]} is running.` : "One thing uses the cable at a time.";
+  $("#stop").hidden = !running;
+  document.querySelectorAll("[data-running]").forEach((l) => {
+    l.hidden = l.dataset.running !== running;
+    l.closest(".tile").classList.toggle("running", l.dataset.running === running);
+  });
+  document.querySelectorAll("[data-go]").forEach((g) => { g.textContent = g.dataset.go === running ? "Open" : "Start"; });
+  setLamp($("#lamp-brake"), brakeLamp(bt));
+  setLamp($("#lamp-abs"), absLamp(abs));
+  setLamp($("#lamp-ecu"), ecuLamp(ecu));
+}
+
+/* ---- status lamps ---- */
+function chip(id, text, cls) {
+  const el = $(id);
+  if (text === null) { el.hidden = true; return; }
+  el.hidden = false;
+  el.className = "chip" + (cls ? " " + cls : "") + (id === "#chip-clock" ? " bare" : "");
+  el.querySelector("span").textContent = text;
+}
+
+function renderHealth(h) {
+  lastHealth = h;
+  chip("#chip-rec", num(h.recording) ? `Rec ${clock(h.recording)}` : null, "bad");
+  chip("#chip-cable", h.cable ? "Cable" : "No cable", h.cable ? "ok" : "");
+  const p = h.power;
+  if (!p) chip("#chip-power", null);
+  else if (p.now) chip("#chip-power", "Low power", "bad");
+  else if (p.earlier) chip("#chip-power", "Power dipped", "amber");
+  else chip("#chip-power", null);
+  if (h.temp !== null && h.temp >= 75) chip("#chip-temp", `${h.temp}°C`, h.temp >= 80 ? "bad" : "amber");
+  else chip("#chip-temp", null);
+  const n = h.net;
+  if (n.hotspot) chip("#chip-net", "Hotspot", "accent");
+  else if (n.connections.length) chip("#chip-net", n.connections[0].split(" ")[0], "ok");
+  else chip("#chip-net", "Offline", "");
+  const t = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+  chip("#chip-clock", h.clock_synced === false ? `${t} ?` : t);
+  const b = $("#bright");
+  b.hidden = h.brightness === null;
+  if (h.brightness !== null) $("#bright-val").textContent = `${h.brightness}%`;
+  if (!$("#network").hidden) renderNetwork();
+}
+
+async function refreshHealth() {
+  try { renderHealth(await api("/api/health")); } catch (e) {}
+}
+
+/* ---- network ---- */
+async function renderNetwork() {
+  const h = lastHealth;
+  if (!h) return;
+  const n = h.net, list = $("#net-list");
+  const rows = [["Connection", n.hotspot ? "Hotspot (this Pi is the Wi-Fi)" : (n.connections.join(", ") || "None")],
+                ["IP address", n.ips.join(", ") || "None"]];
+  if (n.ips.length) rows.push(["SSH", `ssh ${h.user}@${n.ips[0]}`]);
+  let hs = {};
+  if (n.hotspot_setup) { try { hs = await api("/api/hotspot"); } catch (e) {} }
+  if (hs.ssid) rows.push(["Hotspot name", hs.ssid], ["Hotspot password", hs.password]);
+  list.replaceChildren(...rows.flatMap(([k, v]) => {
+    const dt = document.createElement("dt"); dt.textContent = k;
+    const dd = document.createElement("dd"); dd.textContent = v;
+    return [dt, dd];
+  }));
+  const tog = $("#hotspot-toggle");
+  tog.hidden = !n.hotspot_setup;
+  tog.textContent = n.hotspot ? "Turn hotspot off" : "Turn hotspot on";
+  $("#net-note").textContent = !n.hotspot_setup
+    ? "The hotspot isn't set up yet. Run td5-setup.sh on the Pi."
+    : n.hotspot
+      ? "Turning the hotspot off lets the Pi join your home Wi-Fi again."
+      : "If no network turns up within a minute of starting, the Pi starts the hotspot by itself.";
+}
+
+/* ---- update ---- */
+async function runUpdate() {
+  stopPolling();
+  try { await api("/api/update", "POST"); }
+  catch (e) { return message("Couldn't start the update", e.message); }
+  setActive(null); clearView();
+  const tick = async () => {
+    let u;
+    try { u = await api("/api/update"); } catch (e) { return; }
+    if (u.running) return message("Updating tools…", "This needs the internet and can take a few minutes.", u.log);
+    stopPolling();
+    message(u.ok ? "Tools updated" : "The update didn't finish",
+            u.ok ? "Both tools are on their latest versions." : "Check the Pi is online, then try again.", u.log);
+  };
+  await tick();
+  poll = setInterval(tick, 1000);
+}
+
+/* ---- brake switch test ---- */
+const BT_STEPS = [
+  ["released", "Foot off the brake", "Rest your foot away from the pedal."],
+  ["hard", "Press the pedal firmly", "Hold it down while it reads."],
+  ["light", "Light touch", "Press about a centimetre and hold it there."],
+  ["released2", "Foot off again", "Let the pedal right back up."],
+];
+const VERDICT_WORD = { pass: "Pass", check: "Check", fail: "Fail" };
+let btBusy = false;
+
+function readout(res, base) {
+  const second = base ? res.second_bit !== base.second_bit : false;
+  return `<span class="pair"><span class="mini${res.main_pressed ? " on" : ""}" title="Lit: pressed">Main</span>` +
+         `<span class="mini${second ? " on" : ""}" title="Lit: changed from foot off">Second</span></span>` +
+         `<small><code>${esc(res.raw)}</code> via ${esc(res.via)}</small>`;
+}
+
+function renderBrake(state, readingStep) {
+  const r = state.results || {}, base = r.released;
+  const next = BT_STEPS.findIndex(([key]) => !r[key]);
+  const list = $("#bt-steps");
+  list.replaceChildren(...BT_STEPS.map(([key, title, hint], i) => {
+    const li = document.createElement("li");
+    li.className = "step" + (r[key] ? " done" : "");
+    const out = readingStep === key ? '<span class="lamp sm check busy">Reading</span>'
+              : r[key] ? readout(r[key], key === "released" ? null : base) : "";
+    li.innerHTML = `<span class="n">${i + 1}</span><span><b>${title}</b><small>${hint}</small></span>` +
+                   `<span class="readout">${out}</span>`;
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "btn" + (i === next && !readingStep ? " primary" : "");
+    b.textContent = r[key] ? "Again" : "Read";
+    b.disabled = btBusy || (key !== "released" && !base);
+    b.addEventListener("click", () => btRead(key));
+    li.appendChild(b);
+    return li;
+  }));
+  const v = state.verdict, box = $("#bt-verdict");
+  const appearing = v && box.hidden;
+  box.hidden = !v;
+  if (appearing) requestAnimationFrame(() => box.scrollIntoView({ block: "end",
+    behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" }));
+  if (v) {
+    box.innerHTML = `<span class="lamp ${v.status}">${VERDICT_WORD[v.status]}</span><div class="body"><ul></ul>` +
+      '<p class="fine">This reads the switch through the engine ECU, so it shows the switch and its wiring to the ' +
+      "engine ECU work. It can't see what the ABS unit sees: for that, use the ABS check.</p></div>";
+    const ul = box.querySelector("ul");
+    v.reasons.forEach((t) => { const li = document.createElement("li"); li.textContent = t; ul.appendChild(li); });
+  }
+}
+
+async function openBrake() {
+  stopPolling(); show("brake");
+  try { renderBrake(await api("/api/braketest")); } catch (e) { renderBrake({ results: {} }); }
+}
+
+async function btRead(step) {
+  if (btBusy) return;
+  btBusy = true;
+  setActive(null); clearView();
+  let state = {};
+  try { state = await api("/api/braketest"); } catch (e) {}
+  renderBrake(state, step);
+  try {
+    state = await api(`/api/braketest/read/${step}`, "POST");
+    btBusy = false;
+    renderBrake(state);
+  } catch (e) {
+    btBusy = false;
+    message("Couldn't read the brake switch", e.message, e.log, openBrake);
+  }
+}
+
+/* ---- ABS check ---- */
+function faultList(block) {
+  if (!block) return "<p>Not read.</p>";
+  if (block.error) return `<p>Couldn't read: ${esc(block.error)}</p>`;
+  if (!block.faults || !block.faults.length) return "<p>None.</p>";
+  return '<ul class="faults">' + block.faults.map((f) =>
+    `<li${f.kind ? ' class="hl"' : ""}><span class="code">${esc(f.code)}</span><span>${esc(f.text)}</span></li>`).join("") + "</ul>";
+}
+
+const ABS_HINTS = {
+  pump: "Pump: check the ABS pump fuse and relay first, as they're cheap. If they're fine, the pump motor itself is " +
+        "sticking. It's part of the modulator, and Defender owners with this code report the ABS, traction control " +
+        "and red brake lights.",
+  shuttle: "Shuttle valve: the switch on the modulator or its plug is the usual cause. The switch is sold on its own " +
+           "(Wabco SWO500030, same part on Defender and Discovery 2). Check the ABS unit's earth as well.",
+  engine: "Engine signal: the ABS unit gets throttle data from the engine ECU over one wire. Check that wire and " +
+          "read the engine ECU's faults.",
+  earth: "Earth: check the ABS unit's earth and its plugs under the seat.",
+  supply: "Supply: check the ABS fuses and the battery voltage.",
+};
+
+function humanProgress(p) {
+  let m;
+  if ((m = /try (\d+)\/(\d+)/.exec(p))) return `Waking the ABS unit, try ${m[1]} of ${m[2]}`;
+  if ((m = /quiet period: (\d+)\s*s/.exec(p))) return `Waiting ${m[1]} s for the line to go quiet`;
+  if (/no response yet/.test(p)) return "No reply yet";
+  if (/session confirmed/.test(p)) return "The ABS unit answered";
+  return p;
+}
+const clock = (s) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+
+function renderAbs(st) {
+  const box = $("#abs-out"), raw = $("#abs-raw"), rawWrap = $("#abs-raw-wrap");
+  $("#abs-run").disabled = st.running;
+  $("#abs-run").textContent = st.running ? "Checking…" : st.result || st.error ? "Run again" : "Run check";
+  rawWrap.hidden = true;
+  const r = st.result;
+  if (!st.running && !st.error && !r) { box.hidden = true; return; }
+  const [cls, word] = absLamp(st);
+  let body = "";
+  if (st.running) {
+    const last = st.progress.length ? humanProgress(st.progress[st.progress.length - 1]) : "Starting";
+    body = `<p class="lead">${esc(last)}</p>` +
+      (st.elapsed !== null && st.elapsed !== undefined ? `<p class="fine">${clock(st.elapsed)} so far. Three tries take about 1:30.</p>` : "");
+  } else if (st.error) {
+    body = `<p class="lead">${esc(st.error)}</p><p class="fine">Nothing was changed.</p>`;
+    if (st.log) { rawWrap.hidden = false; raw.textContent = st.log; }
+  } else if (r.blocked && r.blocked.length) {
+    body = '<p class="lead">The check tried to send something that isn\'t a read, and it was blocked before ' +
+      "reaching the cable. Nothing was changed.</p>" + `<p class="fine">Tell Claude: ${esc(r.blocked.join(", "))}</p>`;
+  } else if (!r.answered) {
+    body = '<p class="lead">The ABS unit didn\'t answer. Nothing was changed.</p><ul>' +
+      "<li>It stops answering once the truck has moved. Turn the key off, then on, and run it again before driving.</li>" +
+      "<li>Still nothing? Try once more with the engine idling, or check the ABS unit's earth: a bad earth stops it talking too.</li>" +
+      "<li>If it never answers, this Defender's unit uses a different address, and it needs pscan or a Nanocom.</li></ul>";
+    if (r.error) { rawWrap.hidden = false; raw.textContent = r.error; }
+  } else {
+    const kinds = new Set([r.current, r.logged].flatMap((b) => (b && b.faults ? b.faults.map((f) => f.kind) : [])));
+    const hints = ["pump", "shuttle", "engine", "earth", "supply"].filter((k) => kinds.has(k))
+      .map((k) => `<p class="hint">${esc(ABS_HINTS[k])}</p>`).join("");
+    body = `<h3>Current faults</h3>${faultList(r.current)}<h3>Stored faults</h3>${faultList(r.logged)}` + hints +
+      '<p class="fine">Codes are in Nanocom\'s format, so you can search forums for them. Names come from the Wabco ' +
+      "list for the Discovery 2, which matches the codes Defender owners report." +
+      (r.versions ? ` Unit: ${esc(r.versions.join(", "))}.` : "") + " Turn the key off and on again before driving.</p>";
+    rawWrap.hidden = false;
+    raw.textContent = `current ${r.current && r.current.raw || "-"}\nstored  ${r.logged && r.logged.raw || "-"}\n` +
+      Object.entries(r.switch_blocks || {}).map(([k, v]) => `${k}: ${v}`).join("\n");
+  }
+  box.hidden = false;
+  box.innerHTML = `<span class="lamp ${cls}">${esc(word)}</span><div class="body">${body}</div>`;
+}
+
+async function openAbs() {
+  stopPolling(); show("abs");
+  try { renderAbs(await api("/api/abscheck")); } catch (e) {}
+}
+
+async function runAbs() {
+  stopPolling();
+  setActive(null); clearView();
+  try { renderAbs(await api("/api/abscheck", "POST")); }
+  catch (e) { return message("Couldn't start the ABS check", e.message, e.log, openAbs); }
+  poll = setInterval(async () => {
+    let st;
+    try { st = await api("/api/abscheck"); } catch (e) { return; }
+    renderAbs(st);
+    if (!st.running) stopPolling();
+  }, 1000);
+}
+
+/* ---- ABS tools: clear codes, pump run, live view ---- */
+const ABS_JOBS = {
+  clear: {
+    title: "Clear ABS codes", go: "Clear codes", danger: false, lamp: "Clear",
+    points: [
+      "Ignition on, engine off, truck standing still.",
+      "It wipes the ABS unit's fault memory, current and stored. It can't fix anything: a fault that's " +
+        "still there comes back, sometimes only once you drive off.",
+      "It reads the codes before and after, so you can see what went.",
+    ],
+    fine: "Uses the clear command proven on a Discovery 2's Wabco unit, the same family as yours. " +
+      "Up to a minute while the ABS unit wakes up.",
+  },
+  pump: {
+    title: "Run the ABS pump", go: "Run pump", danger: true, lamp: "Pump",
+    points: [
+      "Parked on level ground, handbrake on, engine off, ignition on.",
+      "Keep your foot off the brake pedal.",
+      "It asks the ABS unit to run its pump once, for about two seconds. Listen under the bonnet.",
+      "If the pump is still running 10 seconds after this says it's done, turn the key off.",
+    ],
+    fine: "The command was captured from the factory tool on a Discovery 2 with the same Wabco family. It hasn't " +
+      "been tried on a Defender, so your unit may refuse it, which changes nothing. It's only sent if the " +
+      "wheel speeds show the truck standing still.",
+  },
+};
+let absJob = null;   // "clear" or "pump" while its screen is open
+
+function blockOf(res, when, which) {
+  const b = res && res[when];
+  if (!b) return null;
+  if (b[which] === null || b[which] === undefined) return { error: b[which + "_error"] || "no answer" };
+  return { faults: b[which + "_faults"] || [] };
+}
+function codes(block) { return new Set(block && block.faults ? block.faults.map((f) => f.code) : []); }
+
+function openAbsJob(job) {
+  stopPolling();
+  absJob = job;
+  const j = ABS_JOBS[job];
+  show("abstool");
+  $("#abstool-title").textContent = j.title;
+  const go = $("#abstool-go");
+  go.hidden = false; go.disabled = false; go.textContent = j.go;
+  go.className = "btn " + (j.danger ? "danger solid" : "primary");
+  $("#abstool-raw-wrap").hidden = true;
+  $("#abstool-body").innerHTML = `<div class="confirm${j.danger ? " danger" : ""}">` +
+    `<span class="lamp check">${esc(j.lamp)}</span><div><ol>${j.points.map((p) => `<li>${esc(p)}</li>`).join("")}</ol>` +
+    `<p class="fine">${esc(j.fine)}</p></div></div>`;
+}
+
+function renderAbsJob(st) {
+  const j = ABS_JOBS[absJob], go = $("#abstool-go"), raw = $("#abstool-raw"), rawWrap = $("#abstool-raw-wrap");
+  go.disabled = st.running;
+  go.textContent = st.running ? "Working…" : j.go;
+  go.hidden = !st.running && !!st.result && !st.error;   // done: Back is the way out
+  rawWrap.hidden = true;
+  let cls = "check busy", word = "Working", body;
+  const r = st.result;
+  if (st.running) {
+    const last = st.progress.length ? humanProgress(st.progress[st.progress.length - 1]) : "Waking the ABS unit";
+    body = `<p class="lead">${esc(last)}</p>` + (st.elapsed !== null && st.elapsed !== undefined
+      ? `<p class="fine">${clock(st.elapsed)} so far. The ABS unit can take up to a minute to answer.</p>` : "");
+  } else if (st.error || !r) {
+    cls = "check"; word = "No answer";
+    body = `<p class="lead">${esc(st.error || "It stopped before it finished.")}</p>` +
+      `<p class="fine">${r && r.blocked ? "A request was blocked before it reached the cable. " : ""}` +
+      "Nothing was changed. Turn the key off and on, wait a moment, and try again.</p>";
+    if (st.log) { rawWrap.hidden = false; raw.textContent = st.log; }
+  } else {
+    const before = blockOf(r, "before", "current"), after = blockOf(r, "after", "current");
+    const beforeLog = blockOf(r, "before", "logged"), afterLog = blockOf(r, "after", "logged");
+    const lists = `<h3>Current faults before</h3>${faultList(before)}<h3>Current faults after</h3>${faultList(after)}`;
+    if (r.noreply) {
+      cls = "check"; word = "No reply";
+      body = absJob === "clear"
+        ? '<p class="lead">The ABS unit didn\'t reply to the clear, so it may or may not have cleared.</p>' +
+          '<p class="fine">Run the ABS check to see.</p>' + lists
+        : '<p class="lead">The ABS unit didn\'t reply to the pump command, so it may or may not have run.</p><ul>' +
+          "<li>Listen: if the pump is still running 10 seconds after this, turn the key off.</li>" +
+          "<li>Run the ABS check before trying again.</li></ul>" + lists;
+    } else if (absJob === "clear") {
+      if (r.done) {
+        const stayed = [...codes(after)];
+        cls = stayed.length ? "check" : "pass"; word = stayed.length ? "Came back" : "Cleared";
+        body = `<p class="lead">${stayed.length ? "Cleared, but these came straight back, so their cause is still there."
+          : "The ABS unit cleared its fault memory."}</p>` + lists +
+          `<h3>Stored faults after</h3>${faultList(afterLog)}` +
+          '<p class="fine">Turn the key off and on before driving. Some faults, like the pump ones, only come back ' +
+          "once you drive off: run the check again after a short drive.</p>";
+      } else {
+        cls = "check"; word = "Refused";
+        body = `<p class="lead">The ABS unit refused the clear.</p><p class="fine">${esc(r.refused || "")}. Nothing was changed.</p>` + lists;
+      }
+    } else if (r.refused === "standstill") {
+      cls = "check"; word = "Not run";
+      body = '<p class="lead">The wheel speeds didn\'t show the truck standing still, so the pump wasn\'t run.</p>' +
+        '<p class="fine">Park, handbrake on, and try again. Nothing was changed.</p>';
+    } else if (r.done) {
+      cls = "pass"; word = "Sent";
+      body = '<p class="lead">The ABS unit accepted the pump run. Did you hear the pump?</p><ul>' +
+        "<li><b>Heard it:</b> the pump motor, its relay and fuse work. Clear the codes and drive off gently: if 01-05 " +
+        "comes back, the pump is sticking under load.</li>" +
+        "<li><b>Didn't hear it:</b> check the ABS pump fuse and relay. If they're fine, the motor is seized or its wiring is broken.</li>" +
+        "<li><b>Still running after 10 seconds:</b> turn the key off.</li></ul>" + lists;
+    } else {
+      cls = "check"; word = "Refused";
+      body = `<p class="lead">The ABS unit refused the pump run, so nothing was run.</p><p class="fine">${esc(r.refused || "")}. ` +
+        "Your Defender's unit may use a different command for the pump. A Nanocom or a garage tool can run it.</p>" + lists;
+    }
+    rawWrap.hidden = false;
+    raw.textContent = [["current before", r.before && r.before.current], ["stored before", r.before && r.before.logged],
+      ["current after", r.after && r.after.current], ["stored after", r.after && r.after.logged],
+      ["21 43 speeds", r.speeds], ["answer", r.answer], ["refused", r.refused]]
+      .filter(([, v]) => v).map(([k, v]) => `${k}: ${v}`).join("\n");
+  }
+  $("#abstool-body").innerHTML = `<div class="verdict"><span class="lamp ${cls}">${esc(word)}</span><div class="body">${body}</div></div>`;
+}
+
+async function runAbsJob() {
+  stopPolling();
+  setActive(null); clearView();
+  let st;
+  try { st = await api(`/api/abstools/${absJob}`, "POST"); }
+  catch (e) { return message(`Couldn't start: ${ABS_JOBS[absJob].title}`, e.message, e.log, openAbs); }
+  renderAbsJob(st);
+  poll = setInterval(async () => {
+    try { st = await api("/api/abstools"); } catch (e) { return; }
+    renderAbsJob(st);
+    if (!st.running) stopPolling();
+  }, 1000);
+}
+
+// Live view: one open session, read-only, for wiggle tests and the wheel sensors.
+const WHEEL_GRID = ["front left", "front right", "rear left", "rear right"];
+function renderLive(st) {
+  const live = st.mode === "watch" ? st.live : null, go = $("#abslive-go");
+  go.textContent = st.running ? "Stop" : "Start";
+  let status;
+  if (st.running && !live) {
+    const last = st.progress.length ? humanProgress(st.progress[st.progress.length - 1]) : "Waking the ABS unit";
+    status = `${last}. ${st.elapsed ? clock(st.elapsed) + " so far, " : ""}up to a minute.`;
+  } else if (st.running) {
+    status = "Reading about every 1.5 s. Wiggle a plug or press the brake pedal and watch what changes.";
+  } else {
+    status = st.error ? `Stopped: ${st.error}` : "Stopped. Press Start to read again.";
+  }
+  $("#abslive-status").textContent = status;
+  const ch = live && live.changes.length
+    ? '<ul class="changes">' + live.changes.slice().reverse().map((c) =>
+        `<li><span class="at">${esc(c.at)}</span><span class="${c.came ? "came" : "went"}">${c.came ? "came" : "went"}</span>` +
+        `<span><b>${esc(c.code)}</b> ${esc(c.text)}</span></li>`).join("") + "</ul>"
+    : '<p class="note">None yet. A fault that comes or goes while you wiggle a plug shows here.</p>';
+  $("#abslive-faults").innerHTML = "<h3>Current faults</h3>" +
+    (live && live.current ? faultList({ faults: live.current }) : '<p class="note">Waiting for the first reading.</p>') +
+    '<h3 style="margin-top:12px">Changes</h3>' + ch;
+  const sensors = live && live.sensors;
+  const speeds = (live && live.speeds) || [];
+  $("#abslive-wheels").innerHTML = "<h3>Wheel speed sensors</h3>" + (sensors
+    ? '<div class="wheels">' + WHEEL_GRID.map((w) => {
+        const s = sensors.find((x) => x.wheel === w), v = speeds.find((x) => x.wheel === w);
+        return `<div class="wheel${s && !s.ok ? " warn" : ""}${v && v.turning ? " turning" : ""}"><small>${esc(w)}</small>` +
+          `<b>${s ? s.volts.toFixed(2) + " V" : "-"}</b><span class="spin"><span>${v ? (v.turning ? "turning" : "still") : ""}</span>` +
+          `<span class="turned">${v && v.turned ? "has turned" : ""}</span></span></div>`;
+      }).join("") + "</div>" +
+      '<p class="note" style="font-size:13px;margin-top:6px">2.0 to 2.4 V at rest is normal. Turn each wheel and check ' +
+      "it gets marked. The wheel order is from Discovery 2 notes.</p>"
+    : '<p class="note">Waiting.</p>');
+  const sw = live ? live.switches.map((x) =>
+    `<div class="kv"><span>Switches ${esc(x.lid)}${x.flipped.length ? `, changed: ${esc(x.flipped.join(", "))}` : ""}</span>` +
+    `<b class="bitsraw">${esc(x.raw)}</b></div>`).join("") : "";
+  $("#abslive-misc").innerHTML = (live
+    ? `<div class="kv"><span>Battery, as the ABS unit sees it</span><b>${live.supply != null ? live.supply.toFixed(1) + " V" : "-"}</b></div>` +
+      sw + '<p class="note" style="font-size:13px;margin-top:4px">A bit that changes when you press the brake pedal ' +
+      "is probably the shuttle valve switch.</p>"
+    : '<p class="note">Waiting.</p>');
+}
+async function startLive() {
+  stopPolling();
+  try { renderLive(await api("/api/abstools/watch", "POST")); liveOn = true; }
+  catch (e) { return message("Couldn't start the live view", e.message, e.log, openAbs); }
+  poll = setInterval(async () => {
+    let st;
+    try { st = await api("/api/abstools"); } catch (e) { return; }
+    if (st.mode === "watch") renderLive(st);
+    if (!st.running) { liveOn = false; stopPolling(); }
+  }, 1000);
+}
+async function openAbsLive() {
+  setActive(null); clearView();
+  show("abslive");
+  $("#abslive-faults").innerHTML = $("#abslive-wheels").innerHTML = $("#abslive-misc").innerHTML = "";
+  await startLive();
+}
+async function toggleLive() {
+  if (liveOn) {
+    liveOn = false;
+    try { await api("/api/abstools/stop", "POST"); } catch (e) {}
+  } else {
+    await startLive();
+  }
+}
+
+/* ---- ECU info ---- */
+// Identification as Nanocom shows it (decode from Ekaitza_Itzali's Td5 tool). Read once, kept on the Pi.
+function ecuLamp(st) {
+  if (!st) return ["", "Not read"];
+  if (st.running) return ["check busy", "Reading"];
+  const s = st.saved;
+  if (s) return ["", (s.info && s.info.family) || "Read"];
+  return st.error ? ["check", "No answer"] : ["", "Not read"];
+}
+const FAMILY = {
+  NNN: "NNN is the later Td5 ECU, the one most Td5 remaps and tune files are for.",
+  MSB: "MSB is the early Td5 ECU. Most Td5 remaps and tune files are for the later NNN, not this one.",
+};
+const FAMILY_FROM = {
+  "part number": "Going by its part number.",
+  "VIN answer": "Going by how it answered the VIN read, which is how Ekaitza tells them apart.",
+};
+// Land Rover's own Td5 tune names are an s, four letters and three digits (sutzp005, suhdr009,
+// svtnp006, sttlp009 ...). These ones owners have reported as stock maps on AULRO and Defender2.
+const LR_TUNE = /^s[a-z]{4}\d{3}$/i;
+const SEEN_STOCK = new Set(["sutzp004", "sutzp005", "suhdr009", "svtnp006", "svdhg003", "svdxe008", "sttlp009", "sthle022"]);
+function remapHint(i) {
+  const names = [i.config_tune, i.fuel_tune].filter(Boolean);
+  if (!names.length) return "";
+  let p;
+  const odd = names.filter((n) => !LR_TUNE.test(n));
+  if (odd.length) {
+    p = `${odd.map(esc).join(" and ")} ${odd.length > 1 ? "don't" : "doesn't"} look like a Land Rover name ` +
+      "(theirs are an s, four letters and three digits, like sutzp005), so it has very likely been remapped.";
+  } else {
+    p = (names.every((n) => SEEN_STOCK.has(n.toLowerCase())) ? "Both are names owners have reported as stock Land Rover maps. "
+      : "Both look like Land Rover's own names. ") + "That suggests a standard map, but a tuner can keep a stock name.";
+  }
+  if (i.family === "MSB") p += " An MSB's chip can't be rewritten through the diagnostic socket, so a remap means a " +
+    "swapped chip: the sure check is opening the ECU to see if the chip sits in a socket. A tuning box on the wiring wouldn't show here either.";
+  else if (i.family === "NNN") p += " An NNN can be flashed through the socket, so the sure check is reading the whole map " +
+    "with a Nanocom and comparing it with a stock one. A tuning box on the wiring wouldn't show here either.";
+  return `<p class="hint">${p}</p>`;
+}
+function ecuRows(i) {
+  const missing = '<span class="muted">Not reported</span>';
+  const row = (k, v, fallback) => `<dt>${k}</dt><dd>${v ? esc(v) : fallback || missing}</dd>`;
+  return row("Map (config tune)", i.config_tune) + row("Fuel tune", i.fuel_tune) +
+    row("Homologation", i.homologation) +
+    row("Part number", i.part_number, '<span class="muted">Not reported: check the label on the ECU</span>') +
+    (i.vin ? row("VIN in the ECU", i.vin) : "");
+}
+function renderEcu(st) {
+  const box = $("#ecu-out"), raw = $("#ecu-raw"), rawWrap = $("#ecu-raw-wrap");
+  const s = st.saved;
+  $("#ecu-run").disabled = st.running;
+  $("#ecu-run").textContent = st.running ? "Reading…" : s || st.error ? "Read again" : "Read";
+  rawWrap.hidden = true;
+  if (!st.running && !st.error && !s) { box.hidden = true; return; }
+  const [cls, word] = st.error && !st.running ? ["check", "No answer"] : ecuLamp(st);
+  let body = "";
+  if (st.running) {
+    body = '<p class="lead">Talking to the engine ECU</p><p class="fine">Two or three reads, then it lets go of the ' +
+      "cable. If openhood was running it has stopped, as one thing uses the cable at a time: press Gauges to start it again.</p>";
+  } else {
+    if (st.error) {
+      body += `<p class="lead">${esc(st.error)}</p><p class="fine">Nothing was changed.` +
+        (s ? " Below is the last answer it kept." : "") + "</p>";
+      if (st.log) { rawWrap.hidden = false; raw.textContent = st.log; }
+    }
+    if (s) {
+      const fam = s.info && s.info.family;
+      body += `<dl class="ecu-list">${ecuRows(s.info || {})}</dl>` + remapHint(s.info || {}) +
+        `<p class="fine">${fam ? esc(FAMILY[fam]) + " " + esc(FAMILY_FROM[s.info.family_from] || "") + " " : ""}` +
+        `Read ${esc(s.read_at)} with ${esc(s.via)}.</p>`;
+      if (!st.error) {
+        rawWrap.hidden = false;
+        raw.textContent = Object.entries(s.raw || {}).map(([k, v]) => `${k}: ${v}`).join("\n");
+      }
+    }
+  }
+  box.hidden = false;
+  box.innerHTML = `<span class="lamp ${cls}">${esc(word)}</span><div class="body">${body}</div>`;
+}
+async function openEcu() {
+  stopPolling(); show("ecu");
+  try { renderEcu(await api("/api/ecuinfo")); } catch (e) {}
+}
+async function runEcu() {
+  stopPolling();
+  setActive(null); clearView();
+  try { renderEcu(await api("/api/ecuinfo", "POST")); }
+  catch (e) { return message("Couldn't read the ECU info", e.message, e.log, openEcu); }
+  poll = setInterval(async () => {
+    let st;
+    try { st = await api("/api/ecuinfo"); } catch (e) { return; }
+    renderEcu(st);
+    if (!st.running) stopPolling();
+  }, 1000);
+}
+
+/* ---- gauges ---- */
+// openhood reads the engine ECU (read-only) and streams its values. The launcher relays them,
+// drops impossible readings, and adds pedal tracks 2 and 3 from openhood's raw log.
+// Ranges and warning points are openhood's own for the Td5 (rpm 4,200, boost 1.42 bar, 105 °C).
+const SWEEP = [-120, 120];  // degrees from 12 o'clock
+const TACH = { max: 5000, red: 4200 };
+const ARCS = {
+  boost: { id: "#g-boost", label: "Boost", unit: "bar", min: 0, max: 1.6, hot: 1.42, dec: 2, peak: "boostPeak" },
+  coolant: { id: "#g-coolant", label: "Coolant", unit: "°C", min: 40, max: 120, hot: 105, dec: 0 },
+};
+const TILES = {
+  speed: { conv: (v) => v * 0.621371, dec: 0 },
+  // Running, a charging truck reads about 13.5 to 14.4 V; under 13 V with the engine going points at
+  // the alternator or its wiring (and low voltage upsets the ABS unit and the injector balance).
+  battery: { dec: 1, warn: (v, vals) => v < 12 || notCharging(v, vals),
+             label: (v, vals) => (notCharging(v, vals) ? "Not charging?" : "Battery") },
+  airTemp: { dec: 0, warn: (v) => v > 60 },
+  fuelTemp: { dec: 0, warn: (v) => v > 80 },
+};
+const notCharging = (v, vals) => num(vals.rpm) && vals.rpm > 500 && v < 13;
+const NS = "http://www.w3.org/2000/svg";
+const pt = (cx, cy, r, deg) => { const a = (deg - 90) * Math.PI / 180; return [cx + r * Math.cos(a), cy + r * Math.sin(a)]; };
+const angle = (f) => SWEEP[0] + Math.min(Math.max(f, 0), 1) * (SWEEP[1] - SWEEP[0]);
+function arc(cx, cy, r, a0, a1) {
+  const [x0, y0] = pt(cx, cy, r, a0), [x1, y1] = pt(cx, cy, r, a1);
+  return `M${x0.toFixed(1)} ${y0.toFixed(1)} A${r} ${r} 0 ${a1 - a0 > 180 ? 1 : 0} 1 ${x1.toFixed(1)} ${y1.toFixed(1)}`;
+}
+function svgEl(tag, attrs, parent, text) {
+  const el = document.createElementNS(NS, tag);
+  for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+  if (text !== undefined) el.textContent = text;
+  parent.appendChild(el);
+  return el;
+}
+const num = (v) => typeof v === "number" && isFinite(v);
+const signed = (v) => `${v > 0 ? "+" : ""}${Math.round(v)}`;
+
+// Kept while the launcher page is open: peaks, and distance and fuel for the average.
+const sess = { rpmPeak: null, boostPeak: null, miles: 0, litres: 0, lastT: null, fuelStuckSince: null };
+function resetSession() { Object.assign(sess, { rpmPeak: null, boostPeak: null, miles: 0, litres: 0, lastT: null }); }
+
+// Balance chart geometry: zero line at y 92, 6.5 px per count, ±12 shown.
+const BAL = { mid: 92, px: 6.5, lim: 12, x0: 50, col: 76 };
+
+let gaugesBuilt = false;
+function buildGauges() {
+  if (gaugesBuilt) return;
+  gaugesBuilt = true;
+  const t = $("#tach");
+  svgEl("circle", { cx: 200, cy: 200, r: 192, class: "dial-face" }, t);
+  svgEl("path", { d: arc(200, 200, 176, angle(TACH.red / TACH.max), SWEEP[1]), class: "dial-red", "stroke-width": 14 }, t);
+  for (let v = 0; v <= TACH.max; v += 250) {
+    const a = angle(v / TACH.max), major = v % 1000 === 0, half = v % 500 === 0;
+    const [x0, y0] = pt(200, 200, 182, a), [x1, y1] = pt(200, 200, major ? 150 : half ? 160 : 168, a);
+    svgEl("line", { x1: x0, y1: y0, x2: x1, y2: y1, class: "dial-tick", "stroke-width": major ? 6 : half ? 4 : 2.5 }, t);
+    if (major) { const [nx, ny] = pt(200, 200, 124, a); svgEl("text", { x: nx, y: ny, class: "dial-num", "font-size": 36 }, t, v / 1000); }
+  }
+  // Straight below the hub is the one place the needle never sweeps, so the scale note sits there.
+  svgEl("text", { x: 200, y: 254, class: "dial-unit", "font-size": 15 }, t, "× 1000");
+  t.tachVal = svgEl("text", { x: 200, y: 334, class: "dial-val", "font-size": 50 }, t, "-");
+  svgEl("text", { x: 200, y: 362, class: "dial-unit", "font-size": 16 }, t, "rpm");
+  t.peak = svgEl("path", { d: "M200 30 L190 9 L210 9 Z", class: "peak" }, t);  // peak marker on the rim
+  t.peak.style.transformOrigin = "200px 200px";
+  const needle = svgEl("g", { class: "needle" }, t);
+  svgEl("path", { d: "M195 226 L205 226 L201.6 40 L198.4 40 Z", fill: "#2d3e33" }, needle);
+  svgEl("circle", { cx: 200, cy: 200, r: 15, fill: "#2d3e33" }, t);
+  svgEl("circle", { cx: 200, cy: 200, r: 5, fill: "#ffffff" }, t);
+  t.needle = needle;
+  needle.style.transform = `rotate(${SWEEP[0]}deg)`;
+  for (const g of Object.values(ARCS)) {
+    const s = $(g.id), f = (v) => (v - g.min) / (g.max - g.min);
+    svgEl("path", { d: arc(100, 96, 74, SWEEP[0], SWEEP[1]), class: "dial-track", "stroke-width": 16 }, s);
+    svgEl("path", { d: arc(100, 96, 90, angle(f(g.hot)), SWEEP[1]), class: "dial-red", "stroke-width": 5 }, s);
+    s.fill = svgEl("path", { d: arc(100, 96, 74, SWEEP[0], SWEEP[1]), class: "dial-fill", "stroke-width": 16,
+                             pathLength: 100, "stroke-dasharray": "0 100" }, s);
+    if (g.peak) {
+      s.peak = svgEl("line", { x1: 100, y1: 4, x2: 100, y2: 26, class: "peak-line" }, s);
+      s.peak.style.transformOrigin = "100px 96px";
+    }
+    s.val = svgEl("text", { x: 100, y: 104, class: "dial-val", "font-size": 38 }, s, "-");
+    svgEl("text", { x: 100, y: 128, class: "dial-unit", "font-size": 14 }, s, g.unit);
+    const [ax, ay] = pt(100, 96, 74, SWEEP[0]), [bx, by] = pt(100, 96, 74, SWEEP[1]);
+    svgEl("text", { x: ax, y: ay + 26, class: "dial-end", "font-size": 13 }, s, g.min);
+    svgEl("text", { x: bx, y: by + 26, class: "dial-end", "font-size": 13 }, s, g.max);
+    svgEl("text", { x: 100, y: 166, class: "dial-lbl", "font-size": 16 }, s, g.label);
+    s.cfg = g; s.frac = f;
+  }
+  // Injector balance: a band for the normal ±4, bars growing up or down from zero.
+  const b = $("#ec-balance"), y = (c) => BAL.mid - c * BAL.px, right = BAL.x0 + 5 * BAL.col;
+  svgEl("rect", { x: BAL.x0, y: y(4), width: 5 * BAL.col, height: 8 * BAL.px, fill: "#e8ece7" }, b);
+  for (const c of [BAL.lim, -BAL.lim]) {
+    svgEl("line", { x1: BAL.x0, y1: y(c), x2: right, y2: y(c), stroke: "#b5beb4", "stroke-width": 1.5, "stroke-dasharray": "4 5" }, b);
+  }
+  svgEl("line", { x1: BAL.x0, y1: BAL.mid, x2: right, y2: BAL.mid, stroke: "#2d3e33", "stroke-width": 2 }, b);
+  for (const [c, label] of [[BAL.lim, "+12"], [4, "+4"], [0, "0"], [-4, "-4"], [-BAL.lim, "-12"]]) {
+    svgEl("text", { x: BAL.x0 - 8, y: y(c) + 5, "text-anchor": "end", "font-size": 13, fill: "#56615a" }, b, label);
+  }
+  b.bars = [];
+  for (let i = 0; i < 5; i++) {
+    const cx = BAL.x0 + BAL.col / 2 + i * BAL.col;
+    const rect = svgEl("rect", { x: cx - 18, y: BAL.mid, width: 36, height: 0, rx: 4, fill: "#2d3e33" }, b);
+    const val = svgEl("text", { x: cx, y: BAL.mid - 8, "text-anchor": "middle", "font-size": 16, "font-weight": 800, fill: "#2d3e33" }, b, "-");
+    svgEl("text", { x: cx, y: 190, "text-anchor": "middle", "font-size": 14, "font-weight": 700, fill: "#56615a" }, b, `Cyl ${i + 1}`);
+    b.bars.push({ rect, val });
+  }
+}
+
+function litresPerHour(v) {
+  // The ECU's injected fuel is mg per stroke for one cylinder; five cylinders each inject once
+  // every two revolutions. Diesel is about 0.835 kg a litre. It's what the ECU asks for, not a
+  // measured flow, so it's an estimate.
+  if (!num(v.fuel) || !num(v.rpm)) return null;
+  return v.fuel * 5 * (v.rpm / 2) * 60 / 1e6 / 0.835;
+}
+const mph = (v) => (num(v.speed) ? v.speed * 0.621371 : null);
+const UK_GALLON = 4.54609;
+
+function accumulate(v) {
+  const now = performance.now() / 1000, lph = litresPerHour(v), m = mph(v);
+  if (sess.lastT !== null && lph !== null && m !== null) {
+    const dt = Math.min(now - sess.lastT, 2);
+    sess.miles += m * dt / 3600;
+    sess.litres += lph * dt / 3600;
+  }
+  sess.lastT = now;
+  if (num(v.rpm)) sess.rpmPeak = Math.max(sess.rpmPeak ?? 0, v.rpm);
+  if (num(v.boost)) sess.boostPeak = Math.max(sess.boostPeak ?? -1, v.boost);
+  if (v.fuelTemp === 60) sess.fuelStuckSince ??= now;
+  else if (num(v.fuelTemp)) sess.fuelStuckSince = null;
+}
+
+function setTile(id, value, opts = {}) {
+  const el = $(id);
+  el.querySelector(".v").textContent = value;
+  if (opts.unit !== undefined) el.querySelector(".u").textContent = opts.unit;
+  if (opts.small !== undefined) el.querySelector(".s").textContent = opts.small;
+  el.classList.toggle("warn", !!opts.warn);
+}
+
+function setGaugeValues(vals) {
+  const t = $("#tach"), rpm = vals.rpm;
+  t.needle.style.transform = `rotate(${angle(num(rpm) ? rpm / TACH.max : 0)}deg)`;
+  t.tachVal.textContent = num(rpm) ? Math.round(rpm).toLocaleString("en-GB") : "-";
+  t.tachVal.classList.toggle("hot", num(rpm) && rpm >= TACH.red);
+  t.peak.style.visibility = sess.rpmPeak ? "visible" : "hidden";
+  if (sess.rpmPeak) t.peak.style.transform = `rotate(${angle(sess.rpmPeak / TACH.max)}deg)`;
+  for (const [key, g] of Object.entries(ARCS)) {
+    const s = $(g.id), v = vals[key], hot = num(v) && v >= g.hot;
+    s.fill.setAttribute("stroke-dasharray", `${num(v) ? Math.min(Math.max(s.frac(v), 0), 1) * 100 : 0} 100`);
+    s.fill.style.opacity = num(v) && s.frac(v) > 0 ? 1 : 0;  // no round-cap dots on an empty gauge
+    s.fill.classList.toggle("hot", hot);
+    s.val.textContent = num(v) ? v.toFixed(g.dec) : "-";
+    s.val.classList.toggle("hot", hot);
+    if (s.peak) {
+      const p = sess[g.peak];
+      s.peak.style.visibility = num(p) && s.frac(p) > 0 ? "visible" : "hidden";
+      if (num(p)) s.peak.style.transform = `rotate(${angle(s.frac(p))}deg)`;
+    }
+  }
+  for (const [key, c] of Object.entries(TILES)) {
+    const v = vals[key];
+    setTile(`#t-${key}`, num(v) ? (c.conv ? c.conv(v) : v).toFixed(c.dec) : "-", { warn: num(v) && !!c.warn && c.warn(v, vals) });
+    if (c.label) $(`#t-${key} .k`).textContent = num(v) ? c.label(v, vals) : "Battery";
+  }
+  $("#p-brake").classList.toggle("on", vals.brake === 1);
+  $("#p-clutch").classList.toggle("on", vals.clutch === 1);
+  // fuel use: mpg on the move, litres an hour when standing
+  const lph = litresPerHour(vals), m = mph(vals);
+  const avg = sess.miles >= 0.5 && sess.litres > 0 ? sess.miles / (sess.litres / UK_GALLON) : null;
+  let big = "-", unit = "", small = "";
+  if (lph !== null && m !== null && m >= 5) {
+    const mpg = lph > 0.05 ? m / (lph / UK_GALLON) : Infinity;
+    big = mpg > 99 ? "99+" : mpg.toFixed(0); unit = "mpg"; small = `${lph.toFixed(1)} L/h`;
+  } else if (lph !== null) { big = lph.toFixed(1); unit = "L/h"; }
+  if (avg !== null) small += `${small ? ", " : ""}average ${avg.toFixed(0)} mpg`;
+  setTile("#t-fueluse", big, { unit, small });
+}
+
+function renderCheck(v, dropped) {
+  // injector balance
+  const b = $("#ec-balance"), bal = [1, 2, 3, 4, 5].map((n) => v[`balance${n}`]);
+  bal.forEach((val, i) => {
+    const { rect, val: label } = b.bars[i];
+    if (!num(val)) { rect.setAttribute("height", 0); label.textContent = "-"; label.setAttribute("y", BAL.mid - 8); return; }
+    const c = Math.max(-BAL.lim, Math.min(BAL.lim, val)), h = Math.abs(c) * BAL.px;
+    rect.setAttribute("y", c >= 0 ? BAL.mid - h : BAL.mid);
+    rect.setAttribute("height", h);
+    rect.setAttribute("fill", Math.abs(val) > 4 ? "#f0a020" : "#2d3e33");
+    label.textContent = signed(val);
+    label.setAttribute("y", c >= 0 ? BAL.mid - h - 7 : BAL.mid + h + 17);
+  });
+  const out = bal.map((val, i) => [val, i + 1]).filter(([val]) => num(val) && Math.abs(val) > 4).map(([, n]) => n);
+  const not = [];
+  if (num(v.coolant) && v.coolant < 80) not.push("the engine isn't warm yet");
+  if (num(v.rpm) && v.rpm > 1000) not.push("it isn't idling");
+  let note, warn = false;
+  if (!bal.some(num)) note = "No balance readings yet. Read them warm and idling.";
+  else if (not.length) note = `Best read warm at a steady idle. Right now ${not.join(" and ")}.`;
+  else if (!out.length) note = "All five are within ±4, so the injectors are evenly matched.";
+  else {
+    warn = true;
+    note = `Cylinder${out.length > 1 ? "s" : ""} ${out.join(", ")} ${out.length > 1 ? "are" : "is"} outside ±4. If ` +
+      `${out.length > 1 ? "they stay" : "it stays"} there at a warm idle, that injector or its wiring is worth a look. ` +
+      "A weak battery can upset these figures too.";
+  }
+  const bn = $("#ec-balance-note"); bn.textContent = note; bn.classList.toggle("warn", warn);
+
+  // accelerator pedal: track 1 rises as the pedal goes down, track 2 mirrors it, track 3 follows track 2
+  const t1 = v.pedal, t2 = v.pedal2, t3 = v.pedal3, sup = v.pedalSupply, msgs = [];
+  const supBad = num(sup) && (sup < 4.9 || sup > 5.1);
+  const mirrorBad = num(t1) && num(t2) && Math.abs(t1 + t2 - 5) > 0.5;
+  // Early (EU2, MSB) Td5 ECUs don't use track 3 and report 0 (discovery2-diag's notes), so a
+  // track 3 sitting at 0 isn't a fault and isn't checked.
+  const t3unused = num(t3) && t3 < 0.1;
+  const followBad = num(t2) && num(t3) && !t3unused && Math.abs(t3 - t2) > 0.3;
+  if (supBad) msgs.push("The supply should stay between 4.9 and 5.1 V. Check the pedal's plug and wiring.");
+  if (mirrorBad) msgs.push("Tracks 1 and 2 should mirror each other, adding up to about 5 V.");
+  if (followBad) msgs.push("Track 3 should stay close to track 2.");
+  const tracks = { pedal: [t1, 5, mirrorBad], pedal2: [t2, 5, mirrorBad], pedal3: [t3, 5, followBad], pedalSupply: [sup, 5.5, supBad] };
+  for (const [key, [val, full, bad]] of Object.entries(tracks)) {
+    const el = $(`#tr-${key}`);
+    el.querySelector("i").style.width = num(val) ? `${Math.min(val / full, 1) * 100}%` : "0";
+    el.querySelector(".v").textContent = num(val) ? `${val.toFixed(2)} V` : "-";
+    el.classList.toggle("warn", !!bad);
+  }
+  const pn = $("#ec-pedal-note");
+  pn.classList.toggle("warn", msgs.length > 0);
+  pn.textContent = msgs.length ? msgs.join(" ")
+    : !num(t1) ? "No pedal readings yet. Ignition on is enough; the engine doesn't need to run."
+    : !num(t2) || !num(t3) ? "Tracks 2 and 3 weren't in this engine ECU's reply, so only track 1 and the supply are shown."
+    : t3unused ? "Tracks 1 and 2 agree. Track 3 reads 0, which is normal on early (EU2) Td5 engine ECUs, so it isn't checked. Press the pedal slowly to the floor and back: tracks 1 and 2 should move smoothly, with no jumps."
+    : "The tracks agree. Press the pedal slowly to the floor and back: each one should move smoothly, with no jumps.";
+
+  // tiles
+  setTile("#e-idle", num(v.idleError) ? signed(v.idleError) : "-");
+  const ft = v.fuelTemp, ct = v.coolant, now = performance.now() / 1000;
+  let fc = "-", fcSmall = "Once warm, fuel runs about 10° below the coolant.", fcWarn = false;
+  if (num(ft) && num(ct)) {
+    fc = `${ft.toFixed(0)}° fuel, ${ct.toFixed(0)}° coolant`;
+    if (sess.fuelStuckSince !== null && now - sess.fuelStuckSince >= 60) {
+      fcWarn = true;
+      fcSmall = "Fuel has sat at exactly 60° for a minute. That's the engine ECU's stand-in value when the sensor fails, so check the sensor and its plug.";
+    } else if (ct < 75) fcSmall = "Check again once the engine is warm: fuel should then run about 10° below the coolant.";
+    else if (ft > ct + 5) { fcWarn = true; fcSmall = "Fuel is hotter than the coolant, which is unusual. Check the fuel temperature sensor."; }
+    else if (ct - ft > 25) fcSmall = `${(ct - ft).toFixed(0)}° below the coolant. Fuel warms more slowly; after a longer run it should settle about 10° below.`;
+    else fcSmall = `${(ct - ft).toFixed(0)}° below the coolant. About 10° below is normal.`;
+  }
+  setTile("#e-fuelcool", fc, { small: fcSmall, warn: fcWarn });
+  setTile("#e-peaks", sess.rpmPeak ? `${Math.round(sess.rpmPeak).toLocaleString("en-GB")} rpm` : "-",
+          { small: num(sess.boostPeak) && sess.boostPeak > -1 ? `${sess.boostPeak.toFixed(2)} bar boost` : "" });
+  setTile("#e-maf", num(v.maf) ? v.maf.toFixed(0) : "-");
+  setTile("#e-fuel", num(v.fuel) ? v.fuel.toFixed(1) : "-");
+  setTile("#e-amb", num(v.ambientKpa) ? v.ambientKpa.toFixed(0) : "-");
+  setTile("#e-dropped", String(dropped || 0), { warn: dropped > 20 });
+}
+
+function gaugeState(text, cls) {
+  const el = $("#g-state");
+  el.className = "state" + (cls ? " " + cls : "");
+  el.textContent = text;
+}
+
+let gPage = "drive";
+function showGaugePage(p) {
+  gPage = p;
+  $("#g-drive").hidden = p !== "drive";
+  $("#g-check").hidden = p !== "check";
+  document.querySelectorAll("[data-gpage]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.gpage === p)));
+}
+
+let recWas = null, recBusy = false;
+function savedMessage(r, g) {
+  const h = lastHealth, ip = h && h.net.ips[0];
+  const why = r.reason && r.reason !== "Stopped." ? `${r.reason} ` : "";
+  message(r.rows ? "Recording saved" : "Recording ended",
+    `${why}${r.file} has ${r.rows.toLocaleString("en-GB")} rows, in ${g.log_dir} on the Pi. To copy it to your Mac, run this on the Mac:`,
+    ip ? `scp ${h.user}@${ip}:${g.log_dir}/${r.file} ~/Downloads/` : `It's in ${g.log_dir} on the Pi.`, openGauges);
+}
+function renderRec(g) {
+  const b = $("#g-rec");
+  b.classList.toggle("on", !!g.recording);
+  b.textContent = g.recording ? `Stop ${clock(g.recording.seconds)}` : "Record";
+  b.disabled = recBusy || (!g.recording && g.tool !== "ready");
+  // it ended by itself (openhood stopped, disk limit): say so
+  if (recWas && !g.recording && g.last_recording && !recBusy) savedMessage(g.last_recording, g);
+  recWas = g.recording;
+}
+async function toggleRecording() {
+  if (recBusy) return;
+  recBusy = true;
+  const stopping = !!recWas;
+  try {
+    const g = await api(stopping ? "/api/gauges/record/stop" : "/api/gauges/record/start", "POST");
+    recWas = g.recording;
+    recBusy = false;
+    refreshHealth();  // the header's Rec lamp follows straight away
+    if (stopping && g.last_recording) return savedMessage(g.last_recording, g);
+    renderRec(g);
+  } catch (e) {
+    recBusy = false;
+    message(stopping ? "Couldn't stop the recording" : "Couldn't start recording", e.message, e.log, openGauges);
+  }
+}
+
+function renderGauges(g) {
+  $("#g-retry").hidden = g.tool !== "exited";
+  const f = $("#g-faults");
+  f.hidden = !g.faults;
+  if (g.faults) f.textContent = `${g.faults} fault${g.faults > 1 ? "s" : ""}`;
+  const live = g.tool === "ready" && g.status === "connected" && g.age !== null && g.age < 4;
+  const v = live ? g.values : {};
+  if (live) accumulate(v); else sess.lastT = null;
+  setGaugeValues(v);
+  renderCheck(v, g.dropped);
+  renderRec(g);
+  if (g.tool === "exited") return gaugeState("openhood stopped. Check the cable, then try again.", "bad");
+  if (g.tool !== "ready") return gaugeState(g.note || "Starting openhood…", "");
+  if (g.status === "failed" && /last session open/.test(g.error || ""))
+    return gaugeState("The engine ECU still has its last session open. Waiting for it to close…", "amber");
+  if (g.status === "failed") return gaugeState(`No answer from the engine ECU${g.error ? `: ${g.error.replace(/\.$/, "")}` : ""}. Is the ignition on? Still trying.`, "amber");
+  if (g.status === "lost") return gaugeState("Lost the engine ECU. Reconnecting…", "amber");
+  if (g.status !== "connected") return gaugeState("Connecting to the engine ECU. Ignition on?", "");
+  if (!live) return gaugeState("Connected, waiting for readings…", "amber");
+  gaugeState("Live from the engine ECU, read-only", "ok");
+}
+
+async function openGauges() {
+  stopPolling(); busy = false;
+  setActive(null); clearView();
+  buildGauges();
+  show("gauges");
+  showGaugePage(gPage);
+  setGaugeValues({});
+  renderCheck({}, 0);
+  gaugeState("Starting openhood…", "");
+  $("#g-retry").hidden = true;
+  try { await api("/api/start/openhood", "POST"); }
+  catch (e) { gaugeState(e.message, "bad"); $("#g-retry").hidden = false; return; }
+  const tick = async () => {
+    let g;
+    try { g = await api("/api/gauges"); } catch (e) { return; }
+    if (!$("#gauges").hidden) renderGauges(g);
+  };
+  await tick();
+  poll = setInterval(tick, 250);
+}
+
+/* ---- wiring ---- */
+$("#gauges-nav").addEventListener("click", openGauges);
+$("#open-gauges").addEventListener("click", openGauges);
+$("#g-retry").addEventListener("click", openGauges);
+$("#g-values").addEventListener("click", () => launch("openhood"));
+$("#g-faults").addEventListener("click", () => launch("openhood"));
+$("#g-rec").addEventListener("click", toggleRecording);
+$("#chip-rec").addEventListener("click", openGauges);
+$("#peak-reset").addEventListener("click", () => { resetSession(); });
+document.querySelectorAll("[data-gpage]").forEach((b) => b.addEventListener("click", () => showGaugePage(b.dataset.gpage)));
+document.querySelectorAll("[data-tool]").forEach((b) => b.addEventListener("click", () => launch(b.dataset.tool)));
+$("#home").addEventListener("click", goHome);
+document.querySelectorAll(".back").forEach((b) => b.addEventListener("click", goHome));
+$("#stop").addEventListener("click", async () => {
+  try { await api("/api/stop", "POST"); } catch (e) {}
+  setActive(null); clearView(); goHome();
+});
+$("#update").addEventListener("click", runUpdate);
+$("#open-brake").addEventListener("click", openBrake);
+$("#open-abs").addEventListener("click", openAbs);
+$("#abs-run").addEventListener("click", runAbs);
+$("#abs-live-btn").addEventListener("click", openAbsLive);
+$("#abs-clear-btn").addEventListener("click", () => openAbsJob("clear"));
+$("#abs-pump-btn").addEventListener("click", () => openAbsJob("pump"));
+$("#abstool-go").addEventListener("click", runAbsJob);
+$("#abstool-back").addEventListener("click", openAbs);
+$("#abslive-back").addEventListener("click", openAbs);
+$("#abslive-go").addEventListener("click", toggleLive);
+$("#open-ecu").addEventListener("click", openEcu);
+$("#ecu-run").addEventListener("click", runEcu);
+$("#msg-back").addEventListener("click", () => (msgBack || goHome)());
+$("#bt-reset").addEventListener("click", async () => {
+  try { renderBrake(await api("/api/braketest/reset", "POST")); } catch (e) {}
+});
+const openNetwork = () => { stopPolling(); show("network"); renderNetwork(); };
+$("#open-net").addEventListener("click", openNetwork);
+$("#chip-net").addEventListener("click", openNetwork);
+$("#chip-power").addEventListener("click", () => {
+  const p = lastHealth && lastHealth.power;
+  if (!p || !(p.now || p.earlier)) return;
+  message(p.now ? "The Pi is short of power now" : "The Pi was short of power earlier",
+          "Low voltage can drop the USB cable, which looks just like a K-line or ECU fault. " +
+          "Use a 5 V supply rated at least 3 A (5 A for a Pi 5) with a short, thick cable. " +
+          "This warning clears at the next restart.");
+});
+$("#hotspot-toggle").addEventListener("click", async () => {
+  const on = !(lastHealth && lastHealth.net.hotspot);
+  const b = $("#hotspot-toggle");
+  b.textContent = on ? "Starting hotspot…" : "Stopping hotspot…";
+  try { await api(on ? "/api/hotspot/on" : "/api/hotspot/off", "POST"); }
+  catch (e) { return message("Couldn't change the hotspot", e.message); }
+  await refreshHealth(); renderNetwork();
+});
+$("#bright").addEventListener("click", async () => {
+  try {
+    const r = await api("/api/brightness", "POST");
+    $("#bright-val").textContent = `${r.brightness}%`;
+  } catch (e) { message("Couldn't change the brightness", e.message); }
+});
+
+let armTimer = null;
+$("#power").addEventListener("click", async () => {
+  const b = $("#power"), lbl = b.querySelector(".lbl");
+  if (!b.classList.contains("armed")) {
+    b.classList.add("armed");
+    lbl.textContent = "Tap again";
+    armTimer = setTimeout(() => { b.classList.remove("armed"); lbl.textContent = "Power off"; }, 4000);
+    return;
+  }
+  clearTimeout(armTimer);
+  lbl.textContent = "Powering off…";
+  try {
+    await api("/api/poweroff", "POST");
+    stopPolling(); clearView();
+    message("Powering off", "Wait until the screen goes off before cutting the power.");
+  } catch (e) {
+    b.classList.remove("armed"); lbl.textContent = "Power off";
+    message("Couldn't power off", e.message);
+  }
+});
+
+refreshHealth();
+setInterval(refreshHealth, 3000);
+(async () => {
+  try {
+    const st = await api("/api/status");
+    if (st.state === "ready") return openTool(st);
+  } catch (e) {}
+  goHome();
+})();
+</script>
+</body>
+</html>
