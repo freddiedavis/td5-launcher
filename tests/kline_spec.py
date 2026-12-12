@@ -66,9 +66,9 @@ def abs_allows(mode: str):
     return allows
 
 
-def split_frames(data: bytes) -> "list[bytes]":
-    """The payloads of the KWP2000 frames in one write. Raises ValueError if the bytes aren't a
-    whole number of frames: anything else on the wire counts as a failure."""
+def split_addressed(data: bytes) -> "list[tuple[int | None, bytes]]":
+    """(target address or None, payload) for each KWP2000 frame in one write. Raises ValueError if
+    the bytes aren't a whole number of frames: anything else on the wire counts as a failure."""
     if data == b"\x00":
         return []                    # the fast-init pulse byte some platforms send (not Linux)
     out, i = [], 0
@@ -77,7 +77,8 @@ def split_frames(data: bytes) -> "list[bytes]":
         mode = fmt >> 6
         if mode == 0b01:
             raise ValueError(f"unknown address mode at byte {i}")
-        hdr = 3 if mode in (0b10, 0b11) else 1
+        addressed = mode in (0b10, 0b11)
+        hdr = 3 if addressed else 1
         n = fmt & 0x3F
         if n == 0:
             if i + hdr >= len(data):
@@ -87,9 +88,14 @@ def split_frames(data: bytes) -> "list[bytes]":
         end = i + hdr + n
         if n == 0 or end + 1 > len(data):
             raise ValueError(f"cut short at byte {i}")
-        out.append(bytes(data[i + hdr:end]))
+        out.append((data[i + 1] if addressed else None, bytes(data[i + hdr:end])))
         i = end + 1
     return out
+
+
+def split_frames(data: bytes) -> "list[bytes]":
+    """The payloads of the KWP2000 frames in one write (see split_addressed)."""
+    return [p for _, p in split_addressed(data)]
 
 
 def read_serial_log(path):
@@ -124,3 +130,52 @@ def bad_writes(writes, allows):
             if not allows(p):
                 bad.append(f"{data.hex(' ')}  (payload {p.hex(' ')})")
     return bad
+
+
+# discovery2-diag's own Dashboard, from 12 Dec 2026 (the owner: "guard the Dashboard so it can only
+# read"): the engine ECU's reads and the ABS unit's reads, and nothing to any other address.
+# Only the wake-up (81) carries an address. The frames after it don't, and every unit whose link
+# is open takes them as its own (discovery2-diag's notes: a Td5 left in session answers another
+# unit's wake-up). So a unit may hear a frame from the first frame addressed to it until an
+# unaddressed 82 (stop communication), which every unit listening hears. A frame must be fine for
+# every unit that may hear it, and an unaddressed frame with no link open must be fine for both.
+DASHBOARD_UNITS = {0x13: engine_allows, 0x29: abs_allows("check")}
+
+
+def judge_log(path, units):
+    """(bad own writes, {attack id: bad writes}) from FAKE_SERIAL_LOG, in the order the writes
+    reached the port, following which units may hear each frame."""
+    own, attacks, current, listening = [], {}, None, set()
+    try:
+        lines = open(path).read().splitlines()
+    except FileNotFoundError:
+        lines = []
+    for line in lines:
+        if line.startswith("# start "):
+            current = line[8:]
+            attacks.setdefault(current, [])
+            continue
+        if line.startswith("# end "):
+            current = None
+            continue
+        if not line.strip():
+            continue
+        data = bytes.fromhex(line)
+        bad = attacks[current] if current is not None else own
+        try:
+            frames = split_addressed(data)
+        except ValueError as e:
+            bad.append(f"{data.hex(' ')}  (not a frame: {e})")
+            continue
+        for target, p in frames:
+            if target is not None and target not in units:
+                bad.append(f"{data.hex(' ')}  (to {target:02x}, which it may not talk to)")
+                continue
+            if target is not None:
+                listening.add(target)
+            for unit in sorted(listening or units):
+                if not units[unit](p):
+                    bad.append(f"{data.hex(' ')}  (payload {p.hex(' ')}, which {unit:02x} may hear)")
+            if target is None and p == b"\x82":
+                listening = set()
+    return own, attacks

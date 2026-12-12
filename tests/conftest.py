@@ -58,8 +58,9 @@ def launcher(tmp_path_factory):
 
 @pytest.fixture(scope="session")
 def d2_copy(tmp_path_factory):
-    """make(fake) -> a throwaway discovery2-diag folder (src/d2diag from the checkout) with the
-    named fake pyserial and the attack harness in src/, as the launcher's D2_DIR."""
+    """make(fake) -> a throwaway discovery2-diag folder (src/d2diag and the Dashboard's
+    tools/dashboard.py from the checkout) with the named fake pyserial and the attack harness in
+    src/, as the launcher's D2_DIR."""
     src = d2_checkout() / "src" / "d2diag"
     if not src.is_dir():
         pytest.fail(f"No discovery2-diag at {d2_checkout()}. Run tools/run-dev.sh once (it clones it "
@@ -72,6 +73,8 @@ def d2_copy(tmp_path_factory):
             shutil.copytree(src, d / "src" / "d2diag", ignore=shutil.ignore_patterns("__pycache__"))
             shutil.copytree(FAKES / fake / "serial", d / "src" / "serial")
             shutil.copy(HARNESS, d / "src" / "sitecustomize.py")
+            (d / "tools").mkdir()
+            shutil.copy(d2_checkout() / "tools" / "dashboard.py", d / "tools" / "dashboard.py")
             made[fake] = d
         return made[fake]
     return make

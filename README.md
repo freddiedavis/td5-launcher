@@ -29,7 +29,8 @@ Home is laid out by unit: **Start here**, **Engine ECU** and **ABS**.
   sensors and battery. From there, **Clear codes** and **Run pump** each ask first.
 - **Bleed:** a guided power bleed (one caliper at a time, up to 10 s each, with a Stop) and
   modulator bleed, with the wheels still.
-- **Other tools:** starts discovery2-diag's Dashboard or openhood on the cable, one at a time.
+- **Other tools:** starts discovery2-diag's Dashboard or openhood on the cable, one at a time. The
+  Dashboard can only read: its clear, test and bleed buttons are blocked at the port.
 - **ECU info:** the map and tune names and part number, read once and kept.
 - **Top bar:** cable, power and network status, the clock, screen brightness and power off.
 - **Network and SSH:** the Pi's address, the SSH command and the fallback hotspot's details.
@@ -55,6 +56,9 @@ The rule is that nothing may brick or change the engine ECU. In short:
 - **Each write is allowed byte for byte, only in its own screen.** The exact bytes are in CLAUDE.md.
 - **Every helper that talks to the cable runs under a guard** that blocks anything outside its
   allowlist, and **one job holds the cable at a time.**
+- **discovery2-diag's Dashboard can only read.** It runs under the same guard, with the read rules
+  of both units, so its clear, output test, injector, pump, SLS, valve test and bleed buttons all
+  answer "Blocked".
 - **The web server only listens on 127.0.0.1,** checks the Host header and needs `X-Launcher: 1` on
   every POST.
 
@@ -113,12 +117,13 @@ python3 -m pytest
 ```
 
 Run `tools/run-dev.sh` once first so discovery2-diag is in `test/devhome`, or point `TD5_D2_DIR` at
-a checkout. The suite takes about 5 minutes.
+a checkout. The suite takes about 6 minutes.
 
 - **Guard tests** (`tests/test_guards.py`) start each helper through the launcher against a fake
   serial port that records every write, then try every forbidden request by every route to the port.
   What reaches the port is checked against `tests/kline_spec.py`, written from the safety rules.
-  Every route has to be blocked before the port.
+  Every route has to be blocked before the port. The Dashboard gets the same treatment, then every
+  write button on its page is pressed.
 - **The rest:** decoders, the cable lock and quiet-line timing, the web checks, the page staying in
   sync with `src/`, and no em dashes in the UI.
 - **Screens** (`tests/test_screens.py`): Playwright at 1000x600 over every screen, checking nothing

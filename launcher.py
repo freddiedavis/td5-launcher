@@ -89,7 +89,8 @@ def command_for(tool):
     if tool == "d2":
         if not (D2_DIR / "tools" / "dashboard.py").exists():
             raise LaunchError(f"discovery2-diag isn't installed at {D2_DIR}.")
-        argv = [sys.executable, "tools/dashboard.py",
+        # Through DASHBOARD_GUARD, so the Dashboard can only read (see there).
+        argv = [sys.executable, "-c", DASHBOARD_GUARD,
                 "--serial", "auto", "--host", "127.0.0.1", "--raw-log"]
         return argv, D2_DIR, {"PYTHONPATH": "src"}
 
@@ -295,7 +296,8 @@ class Manager:
             LOG_DIR.mkdir(parents=True, exist_ok=True)
             self.log_path = LOG_DIR / f"{tool}.log"
             with open(self.log_path, "a", buffering=1) as log:
-                log.write(f"\n=== {time.strftime('%Y-%m-%d %H:%M:%S')}  {' '.join(argv)}\n")
+                shown = " ".join("<read-only guard>" if "\n" in a else a for a in argv)
+                log.write(f"\n=== {time.strftime('%Y-%m-%d %H:%M:%S')}  {shown}\n")
                 # discovery2-diag does its own quiet wait; openhood needs one from us. The wait runs
                 # in the child (sh sleeps, then becomes openhood), so nothing here blocks.
                 delay = int(quiet_needed(quiet) + 0.999) if tool == "openhood" else 0
@@ -489,10 +491,19 @@ def _frames(data):
         i = end + 1
     return out
 
-def install_port_guard(allows, unit):
+def install_port_guard(allows, unit=None):
+    # allows(payload) for one unit, or {address: allows} for several (the Dashboard).
+    # Only the wake-up (81) carries an address: the frames after it don't, and every unit with a
+    # link still open takes them as its own. So the guard keeps the units that may be listening:
+    # an addressed frame adds its unit, and an unaddressed 82 (stop communication) ends the link
+    # of every unit that hears it. A frame has to pass the rule of every unit that may hear it,
+    # and an unaddressed one with nobody listening has to pass every unit's rule.
+    rules = allows if isinstance(allows, dict) else {unit: allows}
+    listening = set()
     write = _serial.Serial.write
     def guarded(self, data, *a, **k):
         data = bytes(data)
+        after = set(listening)
         if data != b"\x00":
             try:
                 frames = _frames(data)
@@ -500,14 +511,61 @@ def install_port_guard(allows, unit):
                 blocked.append(data[:4].hex(" "))
                 raise
             for target, payload in frames:
-                if target is not None and target != unit:
+                if target is not None and target not in rules:
                     blocked.append(payload[:4].hex(" "))
                     raise Blocked("blocked a frame to another unit: " + data[:8].hex(" "))
-                if not allows(payload):
+                if target is not None:
+                    after.add(target)
+                hearers = after or set(rules)
+                if not all(rules[u](payload) for u in hearers):
                     blocked.append(payload[:4].hex(" "))
                     raise Blocked("blocked a frame on the wire: " + payload[:6].hex(" "))
-        return write(self, data, *a, **k)
+                if target is None and payload == b"\x82":
+                    after = set()
+        try:
+            n = write(self, data, *a, **k)
+        except BaseException:
+            listening.update(after)   # it may have gone out: keep any unit it woke, end no link
+            raise
+        listening.clear()
+        listening.update(after)
+        return n
     _serial.Serial.write = guarded
+"""
+
+# --- The Dashboard, read only ----------------------------------------------------------------
+# Fred, 12 Dec 2026: guard discovery2-diag's Dashboard so it can only read, now that clearing,
+# the output tests and the bleeds are in the launcher. The Dashboard's page has no admin gate
+# on /command, and from there it can send 31 DD (clear), the 30 xx output tests, 31 C2 injector
+# pulses and every Wabco routine (bleeds, valve tests, pump, SLS). The launcher no longer runs
+# "python tools/dashboard.py". It runs this, which installs the port guard and then starts the
+# same Dashboard in the same process, so every byte it writes goes through the guard.
+# What gets out, and nothing else:
+#   engine ECU 0x13: 81 82 3E 1A 21 20, 10 A0 (the Td5's session), 27 01 / 27 02 (the unlock)
+#   ABS 0x29:        81 82 3E 1A 21 20
+# Anything else, or a frame to any other address (airbag, BCU, the V8's OBD), stops at the
+# port and the Dashboard shows the error. A Defender has no airbag or BCU to answer, so their
+# slow init never gets as far as writing a byte.
+DASHBOARD_GUARD = PORT_GUARD + r"""
+import runpy, sys
+
+def engine_reads(d):
+    if not d:
+        return False
+    if d[0] in (0x81, 0x82, 0x3E, 0x1A, 0x21, 0x20):
+        return True
+    if d[0] == 0x10:
+        return len(d) > 1 and d[1] == 0xA0
+    if d[0] == 0x27:
+        return len(d) > 1 and d[1] in (0x01, 0x02)
+    return False
+
+def abs_reads(d):
+    return bool(d) and d[0] in (0x81, 0x82, 0x3E, 0x1A, 0x21, 0x20)
+
+install_port_guard({0x13: engine_reads, 0x29: abs_reads})
+sys.argv = ["tools/dashboard.py"] + sys.argv[1:]
+runpy.run_path("tools/dashboard.py", run_name="__main__")
 """
 
 BRAKE_STEPS = ("released", "hard", "light", "released2")
