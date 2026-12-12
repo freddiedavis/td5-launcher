@@ -23,7 +23,8 @@ networking): explain car and protocol specifics, not shell basics.
 | `td5-setup.sh` | Pi setup: discovery2-diag, openhood, kiosk. |
 | `tools/splice.py` | Copies `src/page.html` into `launcher.py`. |
 | `tools/run-dev.sh` | Runs the launcher on a dev machine with fakes (see below). Never on the Pi. |
-| `test/fakes/` | Fake system tools (nmcli, vcgencmd, npm, systemctl, timedatectl, hostname), a fake openhood, and two stand-ins for pyserial: `serial-wabco` (a simulated K-line with an ABS unit that gives the truck's real answers) and `serial-silent`. |
+| `test/fakes/` | Fake system tools (nmcli, vcgencmd, npm, systemctl, timedatectl, hostname), a fake openhood, and three stand-ins for pyserial: `serial-wabco` (a simulated K-line with an ABS unit that gives the truck's real answers), `serial-td5` (the same for the engine ECU, used by the guard tests) and `serial-silent`. |
+| `tests/` | The pytest suite (see Develop and test). `tests/harness/` is test-only and never deployed. |
 | `reference/truck-2026-12-12/` | Real data from the truck: raw K-line logs for the engine ECU and the ABS unit, the Dashboard's and openhood's logs, `ecu-info.json`, and a summary PDF. |
 
 ## Outside tools (not ours)
@@ -114,15 +115,20 @@ either ECU.**
   - `ecunames`: the tune names to return.
   - `serial.log`: every frame written to the "cable".
 - **After editing `src/page.html`:** run `python3 tools/splice.py`.
-- **There are no automated tests yet.** Checks done by hand so far, to turn into pytest:
-  - Guard tests for every helper: try clears, routines, bleeds, programming and raw frames, and assert
-    nothing reaches `serial.log`.
-  - `decode_wabco` with `10 00 ...` and `50 00 ...`.
-  - `decode_ecu_info`.
-  - `_pedal_tracks` with 8- and 10-byte answers.
-  - Cable lock conflicts.
-  - openhood refusal recovery.
-  - Playwright screenshots at 1000x600, checking for no overflow and no page errors.
+- **Tests:** `pip install -r requirements-dev.txt`, run `tools/run-dev.sh` once (it clones
+  discovery2-diag into `test/devhome`; or set `TD5_D2_DIR`), stop it, then `python3 -m pytest`.
+  About 90 s.
+  - `tests/test_guards.py`: every helper is started through the launcher against a fake port that
+    records each write (`serial-td5` for the engine helpers, `serial-wabco` for the ABS ones). Once it
+    has connected, `tests/harness/sitecustomize.py` plays a discovery2-diag gone bad and tries every
+    forbidden request by every route to the port. What reached the port is checked against
+    `tests/kline_spec.py`, written from the safety rules above, not from `launcher.py`.
+  - The `xfail(strict=True)` guard tests are real gaps, not flaky tests. When a guard closes one,
+    the test passes, strict turns that into a failure, and the mark has to come off.
+  - `test_decoders.py`, `test_cable_lock.py` (with openhood refusal recovery) and
+    `test_web_and_file.py` (Host and `X-Launcher` checks, stdlib only, page in sync with `src/`).
+  - `test_screens.py`: Playwright at 1000x600 over every screen, screenshots in `test/screens/`.
+    Needs ports 8000 and 4848 free. Skipped without Playwright.
 
 ## Deploy
 
@@ -146,7 +152,10 @@ The Pi has no time source on its hotspot, so log timestamps can be days out.
 1. **Confirm on the truck:** the pump run and the clear on the Defender's Wabco unit, the wheel order
    (spin a known wheel in Live view), the shuttle switch bit (press the brake pedal in Live view), and
    the scales.
-2. **Tests and history:** make this a git repo, and turn the checks above into a pytest suite.
+2. **Guard gaps the tests found** (the xfails in `tests/test_guards.py`): the brake read, ECU info
+   and ABS check helpers only guard `KLine.request`/`converse`, so a frame sent any lower down
+   reaches the port. The ABS tool's wire guard only checks the first frame of a write. Nothing
+   guards the pyserial object itself.
 3. **Pin versions:** use known-good versions of discovery2-diag and openhood. "Update tools" pulls the
    latest, and the helpers use discovery2-diag's internals.
 4. **The Dashboard's Outputs tab** can run ABS bleeds and valve tests with no guard. Consider its
