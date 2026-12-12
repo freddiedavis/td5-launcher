@@ -191,16 +191,66 @@ def faults_both(page):
     page.wait_for_timeout(1500)
 
 
+def quick_start(page): go_home(page); page.click("#open-quick")
+
+
+def quick_result(page):
+    quick_start(page)
+    page.click("#qc-run")
+    wait_api(page, "/api/enginefaults", lambda st: not st["running"])
+    page.wait_for_timeout(2500)
+    wait_api(page, "/api/abscheck", lambda st: not st["running"])
+    page.wait_for_timeout(1500)
+
+
+def outputs_start(page): go_home(page); page.click("#open-outputs")
+
+
+def outputs_ran(page):
+    outputs_start(page)
+    page.click("#ot-conn")
+    wait_api(page, "/api/bench/engine", lambda st: st["ready"])
+    page.wait_for_timeout(1200)
+    for cmd in ("injector_2", "glow_plugs"):
+        page.click(f"[data-ot='{cmd}']")
+        wait_api(page, "/api/bench/engine", lambda st: not st["busy"] and any(r["cmd"] == cmd for r in st["results"]))
+    page.wait_for_timeout(1200)
+
+
+def bleed_start(page): go_home(page); page.click("#open-bleed")
+
+
+def bleed_running(page):
+    bleed_start(page)
+    page.click("#bl-conn")
+    wait_api(page, "/api/bench/abs", lambda st: st["ready"])
+    page.wait_for_timeout(1200)
+    page.click("[data-bl='power_bleed']")
+    wait_api(page, "/api/bench/abs", lambda st: st["busy"] == "power_bleed")
+    page.wait_for_timeout(2500)
+
+
+def bleed_done(page):
+    page.click("[data-bl='power_stop']")
+    wait_api(page, "/api/bench/abs", lambda st: not st["busy"])
+    page.click("[data-bl='modulator_bleed']")
+    wait_api(page, "/api/bench/abs", lambda st: not st["busy"] and len(st["results"]) >= 2)
+    page.wait_for_timeout(1200)
+
+
 SCREENS = [("home", home, True), ("gauges-driving", gauges_driving, True),
            ("gauges-engine-check", gauges_check, True), ("network", network, False),
            ("brake", brake, False), ("abs", abs_start, False), ("abs-result", abs_result, False),
            ("abs-live", abs_live, False), ("abs-clear-confirm", clear_confirm, False),
            ("abs-pump-confirm", pump_confirm, False), ("abs-pump-result", pump_result, False),
-           ("ecu-info-saved", ecu_saved, False), ("faults", faults_start, False),
+           ("ecu-info-saved", ecu_saved, False), ("quick", quick_start, False),
+           ("quick-result", quick_result, False), ("faults", faults_start, False),
            ("faults-engine-read", faults_engine_read, False),
            ("faults-engine-clear-confirm", faults_engine_confirm, False),
            ("faults-engine-cleared", faults_engine_cleared, False), ("faults-abs-cleared", faults_abs_cleared, False),
            ("faults-both", faults_both, False),
+           ("outputs", outputs_start, False), ("outputs-ran", outputs_ran, False),
+           ("bleed", bleed_start, False), ("bleed-running", bleed_running, False), ("bleed-done", bleed_done, False),
            ("home-after-faults", home, True)]
 
 

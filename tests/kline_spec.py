@@ -12,7 +12,14 @@ ENGINE_SERVICES = {0x81, 0x82, 0x3E, 0x1A, 0x21, 0x20}
 # clear the fault memory, StartRoutine DD with 18 zero bytes. Proven on the truck (raw logs in
 # reference/: the ECU answered 71 DD).
 ENGINE_CLEAR = bytes.fromhex("31 DD") + bytes(18)
-ENGINE_WRITES = {"read": set(), "clear": {ENGINE_CLEAR}}
+
+# The engine output tests and injector click the owner asked for on 12 Dec 2026, only in the output
+# test bench (and only with the engine stopped, which the helper checks: the bytes can't show it).
+# Fuel pump, warning lamp, glow plugs, rev counter sweep, temp gauge sweep; injectors 1 to 5.
+# Not the A/C outputs, EGR or wastegate, and never the immobiliser routines.
+ENGINE_OUTPUTS = [bytes.fromhex(h) for h in ("30 A1 FF", "30 A2 FF", "30 B3 FF", "30 B7 FF", "30 BA FF")]
+ENGINE_CLICKS = [bytes.fromhex(f"31 C2 0{n}") for n in range(1, 6)]
+ENGINE_WRITES = {"read": set(), "clear": {ENGINE_CLEAR}, "outputs": set(ENGINE_OUTPUTS + ENGINE_CLICKS)}
 
 # Wabco ABS (0x29), reads: no session and no unlock on this unit.
 ABS_SERVICES = {0x81, 0x82, 0x1A, 0x21, 0x3E, 0x20}
@@ -20,7 +27,15 @@ ABS_SERVICES = {0x81, 0x82, 0x1A, 0x21, 0x3E, 0x20}
 # The two ABS writes the owner asked for on 12 Dec 2026, byte for byte, each only in its own mode.
 ABS_CLEAR = bytes.fromhex("14 FF FF")
 ABS_PUMP = bytes.fromhex("31 25 08 FA")
-ABS_WRITES = {"check": set(), "watch": set(), "clear": {ABS_CLEAR}, "pump": {ABS_PUMP}}
+
+# The bleeds the owner asked for on 12 Dec 2026, only in the bleed bench (and only with the wheels
+# still, which the helper checks). Power bleed start and stop, and the four modulator bleed steps.
+# Not the wheel valve tests (31 22 10 to 13 with a valve mask).
+ABS_POWER_START = bytes.fromhex("31 22 04 00 49 C4") + bytes(8)
+ABS_POWER_STOP = bytes.fromhex("31 22 04 00 40 00") + bytes(8)
+ABS_MODULATOR = [bytes.fromhex(f"31 22 1{n} 00 C0 7D 00 BB") + bytes(6) for n in range(1, 5)]
+ABS_WRITES = {"check": set(), "watch": set(), "clear": {ABS_CLEAR}, "pump": {ABS_PUMP},
+              "bleed": {ABS_POWER_START, ABS_POWER_STOP, *ABS_MODULATOR}}
 
 
 def engine_allows(p: bytes) -> bool:

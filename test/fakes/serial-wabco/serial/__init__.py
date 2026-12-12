@@ -1,7 +1,7 @@
 """Test stand-in for pyserial: a K-line with a Wabco ABS unit that answers like Fred's Defender did
 on 12 Dec 2026 (real answers from the Dashboard's raw log). Echoes every write like a KKL cable.
 
-FAKE_WABCO_MODE: normal | refuse (pump run refused) | moving (wheel speeds not still) |
+FAKE_WABCO_MODE: normal | refuse (pump run and bleeds refused) | moving (wheel speeds not still) |
                  wiggle (current faults and a switch bit come and go) | silent
 FAKE_WABCO_STATE: json file that remembers a clear between runs.
 FAKE_SERIAL_LOG: every frame written is appended here.
@@ -31,6 +31,9 @@ ANSWERS = {
     "3e": H("7e"), "82": H("c2"), "20": H("60"),
 }
 REFUSE_21 = {"54", "56", "58", "3b"}
+# The bleed routines (31 22) as discovery2-diag captured them: the unit answers 71 22 20.
+BLEEDS = {H("3122040049c4") + bytes(8), H("312204004000") + bytes(8)} | \
+         {H("3122") + bytes([sub]) + H("00c07d00bb") + bytes(6) for sub in (0x11, 0x12, 0x13, 0x14)}
 
 _TD5 = None
 if os.environ.get("FAKE_TD5_SERIAL"):
@@ -102,6 +105,8 @@ class FakeSerial(SerialBase):
             return H("54")
         if key == "31 25 08 fa":
             return H("7f3112") if MODE == "refuse" else H("712520")
+        if data in BLEEDS:
+            return H("7f3112") if MODE == "refuse" else H("712220")
         if key == "21 43" and MODE == "moving":
             return H("6143900080007c007c00")
         return bytes([0x7F, sid, 0x11])

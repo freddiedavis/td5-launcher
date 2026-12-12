@@ -4,6 +4,9 @@ like a KKL cable. Used by the guard tests, so the engine helpers get a real sess
 
 TD5_TEST_STATE/pedal: the 21 1E answer (default 03 C2, foot off).
 TD5_TEST_STATE/engine-cleared: made by a fault clear (31 DD), so 21 3B gives the after-clear block.
+TD5_TEST_STATE/rpm: engine speed for 21 09 (default 0, engine stopped).
+Output tests (30 xx FF) and injector clicks (31 C2 0n) are acknowledged; the glow plugs and fuel
+pump pull the battery voltage (21 10) down for a few seconds, as they would on the truck.
 FAKE_SERIAL_LOG: every write is appended here as one line of hex.
 
 answer(payload) is the ECU on its own, for other fakes to use (serial-wabco plays the whole truck
@@ -37,6 +40,16 @@ ANSWERS = {
 FAULTS_BEFORE = H("00 00 00 00 00 00 00 00 00 13 00 00 00 11 02 40 00 00 00 00 02 00 00 80 00 20 00 00 00 00 08 00 00 00 00")
 FAULTS_AFTER = H("00 00 00 00 00 00 00 00 00 11 00 00 00 11 00 00 00 00 00 00 00 00 00 00 00 20 00 00 00 00 00 00 00 00 00")
 CLEAR = H("31dd") + bytes(18)
+TEMPS = H("611a0b310c940aad0eee10880004 0ae40df9".replace(" ", ""))   # 21 1A on the truck, cold
+LOADS = {0xB3: (1.1, 5.0), 0xA1: (0.3, 3.0)}     # output: (volts it pulls, for how long)
+_load = [0.0, 0.0]                               # volts pulled, until when
+
+
+def _rpm():
+    try:
+        return int(open(os.path.join(STATE, "rpm")).read().strip())
+    except Exception:
+        return 0
 
 
 def _cleared_flag():
@@ -64,6 +77,20 @@ def answer(data):
         return H("6702")                    # any key is accepted here
     if key == "21 1e":
         return H("611e") + _pedal()
+    if key == "21 09":
+        return H("6109") + _rpm().to_bytes(2, "big")
+    if key == "21 10":
+        drop = _load[0] if time.monotonic() < _load[1] else 0.0
+        mv = int((12.62 - drop) * 1000) if not _rpm() else 13832
+        return H("6110") + mv.to_bytes(2, "big") + mv.to_bytes(2, "big")
+    if key == "21 1a":
+        return TEMPS
+    if sid == 0x30 and len(data) == 3 and data[2] == 0xFF:
+        drop, secs = LOADS.get(data[1], (0.05, 2.0))
+        _load[:] = [drop, time.monotonic() + secs]
+        return H("70") + data[1:2]
+    if sid == 0x31 and data[1:2] == b"\xc2" and len(data) == 3 and 1 <= data[2] <= 5:
+        return H("71c2")
     flag = _cleared_flag()
     if key == "21 3b":
         return H("613b") + (FAULTS_AFTER if flag and os.path.exists(flag) else FAULTS_BEFORE)

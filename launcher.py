@@ -446,6 +446,8 @@ def cable_free_for_check():
         raise LaunchError("A drive is being recorded. Stop the recording on the Gauges screen first: "
                           "this needs the cable to itself.")
     ABS_TOOLS.yield_cable()   # ends a live ABS view; refuses during a clear or pump run
+    for bench in BENCHES.values():
+        bench.yield_cable()   # an idle bench lets go; one running a test refuses
 
 
 # --- The port guard -------------------------------------------------------------------------
@@ -1750,6 +1752,20 @@ def stop(*_):
     raise KeyboardInterrupt
 signal.signal(signal.SIGTERM, stop)
 
+def u16(kwp, lid):
+    try:
+        d = kwp.read_local_identifier(lid)
+    except Blocked:
+        raise
+    except Exception:
+        return None
+    return d[0] << 8 | d[1] if len(d) >= 2 else None
+
+def vitals(kwp):
+    rpm, mv, coolant = u16(kwp, 0x09), u16(kwp, 0x10), u16(kwp, 0x1A)
+    return {"rpm": rpm, "volts": None if mv is None else round(mv / 1000, 2),
+            "coolant": None if coolant is None else round(coolant / 10 - 273.2, 1)}
+
 def faults(kwp):
     raw = kwp.read_local_identifier(0x3B)[:35]
     names = None
@@ -1785,6 +1801,7 @@ def main(port):
             return out
         if MODE == "read":
             out["faults"] = first
+            out["vitals"] = vitals(kwp)    # for the Quick check: reads only
             return out
         out["before"] = first
         print("progress: Clearing the engine fault codes", flush=True)
@@ -1925,6 +1942,548 @@ class EngineFaults:
 ENGINE_FAULTS = EngineFaults()
 
 
+# --- Test benches: engine output tests and ABS bleeds ---------------------------------------
+# Fred asked for these on 12 Dec 2026, knowing they're writes: "add the engine output tests, inj
+# click test, but not immo status. Add abs modulator and power bleed". Like a Nanocom, a bench
+# connects once, then runs one test at a time when asked, so the ABS unit's long wake-up happens
+# once, not once a wheel. Each write is allowed byte for byte, and only in its own bench. The bytes
+# were captured from the factory tool by discovery2-diag (on a Discovery 2 Td5 and its Wabco unit)
+# and haven't been run on this Defender yet.
+#
+# Engine ECU, and only with the engine stopped (21 09 must read 0 rpm right before each test):
+#   30 A1 FF  fuel pump               30 A2 FF  engine warning lamp
+#   30 B3 FF  glow plugs              30 B7 FF  rev counter sweep        30 BA FF  temp gauge sweep
+#   31 C2 0n  injector n click, n 1 to 5 (the click test in Land Rover's injector bulletin)
+#   Not added: A/C clutch and fan (no air con), EGR and wastegate (PWM, with parameters), and the
+#   immobiliser routines, which Fred ruled out.
+# ABS unit, and only with all four wheels still (21 43):
+#   31 22 04 00 49 C4 + 8 x 00   power bleed start: runs the pump through the modulator
+#   31 22 04 00 40 00 + 8 x 00   power bleed stop: always sent after a start, whatever happens
+#   31 22 1n 00 C0 7D 00 BB + 6 x 00, n 1 to 4   modulator bleed, four steps 2.3 s apart, as the
+#                                                factory tool does them
+#   Not added: the wheel valve tests (31 22 10 to 13 with a valve mask), SLS and lamp routines.
+
+# Shared by both bench helpers: commands come in on stdin, one a line, read without blocking.
+BENCH_COMMON = r"""
+import os, select
+
+_inbox = [b""]
+
+def next_command(timeout):
+    if b"\n" not in _inbox[0]:
+        ready, _, _ = select.select([0], [], [], timeout)
+        if ready:
+            chunk = os.read(0, 256)
+            if not chunk:
+                return "quit"          # the launcher has gone: end the session
+            _inbox[0] += chunk
+    if b"\n" in _inbox[0]:
+        line, _inbox[0] = _inbox[0].split(b"\n", 1)
+        return line.decode(errors="replace").strip()
+    return None
+
+def put_back(cmd):
+    _inbox[0] = cmd.encode() + b"\n" + _inbox[0]
+"""
+
+ENGINE_BENCH_HELPER = PORT_GUARD + BENCH_COMMON + r"""
+import json, signal, sys, time
+from d2diag.kline import KLine
+from d2diag.kwp2000 import KWP2000, NegativeResponse
+from d2diag.transport import SerialTransport
+from d2diag.td5 import Td5
+
+H = bytes.fromhex
+TESTS = {"fuel_pump": H("30a1ff"), "mil_lamp": H("30a2ff"), "glow_plugs": H("30b3ff"),
+         "rev_counter": H("30b7ff"), "temp_gauge": H("30baff")}
+TESTS.update({f"injector_{n}": H("31c2") + bytes([n]) for n in range(1, 6)})
+WRITES = set(TESTS.values())
+# How long to watch the battery after each test: a dip shows the output drew current.
+WATCH = {"fuel_pump": 4.0, "mil_lamp": 3.0, "glow_plugs": 6.0, "rev_counter": 5.0, "temp_gauge": 5.0}
+IDLE_LIMIT = 300   # seconds without a test before the bench lets go of the engine ECU
+
+def allowed(d):
+    if not d:
+        return False
+    if d in WRITES:
+        return True
+    sid = d[0]
+    if sid in (0x81, 0x82, 0x3E, 0x1A, 0x21, 0x20):
+        return True
+    if sid == 0x10:
+        return len(d) > 1 and d[1] == 0xA0          # the Td5's diagnostic session only
+    if sid == 0x27:
+        return len(d) > 1 and d[1] in (0x01, 0x02)  # unlock: ask for the seed, send the key
+    return False
+
+install_port_guard(allowed, 0x13)
+
+def guard(fn):
+    def wrapped(data, *a, **k):
+        data = bytes(data)
+        if not allowed(data):
+            blocked.append(data[:4].hex(" "))
+            raise Blocked("blocked a request: " + data[:6].hex(" "))
+        return fn(data, *a, **k)
+    return wrapped
+
+def stop(*_):
+    raise KeyboardInterrupt
+signal.signal(signal.SIGTERM, stop)
+
+def say(kind, obj):
+    print(kind + " " + json.dumps(obj), flush=True)
+
+def u16(kwp, lid):
+    try:
+        d = kwp.read_local_identifier(lid)
+    except Blocked:
+        raise
+    except Exception:
+        return None
+    return d[0] << 8 | d[1] if len(d) >= 2 else None
+
+def vitals(kwp):
+    mv = u16(kwp, 0x10)
+    return {"rpm": u16(kwp, 0x09), "volts": None if mv is None else round(mv / 1000, 2)}
+
+def run_test(kwp, name):
+    out = {"cmd": name, "before": vitals(kwp)}
+    rpm = out["before"]["rpm"]
+    if rpm is None:
+        out["refused"] = "no rpm"       # can't tell that the engine is stopped, so nothing is sent
+        return out
+    if rpm > 0:
+        out["refused"] = "running"
+        return out
+    say("BUSY", {"cmd": name})
+    p = TESTS[name]
+    try:
+        out["answer"] = kwp.request(p[0], p[1:]).hex(" ")
+        out["done"] = True
+    except Blocked:
+        raise
+    except NegativeResponse as e:
+        out["refused"] = str(e)           # the ECU said no: nothing happened
+    except Exception as e:
+        out["noreply"] = f"{type(e).__name__}: {e}"   # no clear answer: it may have run
+    volts, end = [], time.monotonic() + WATCH.get(name, 1.5)
+    while time.monotonic() < end:
+        mv = u16(kwp, 0x10)
+        if mv is not None:
+            volts.append(round(mv / 1000, 2))
+        time.sleep(0.2)
+    out["volts"] = volts
+    return out
+
+def main(port):
+    kline = KLine(SerialTransport(port, timeout=1.0))
+    kline.request = guard(kline.request)
+    kline.converse = guard(kline.converse)
+    kwp = KWP2000(kline, tolerant=True)
+    t = Td5(kwp)
+    t.open()
+    out = {}
+    try:
+        try:
+            t.establish(idle=5.0, attempts=3, progress=lambda m: print("progress:", m, flush=True))
+        except Blocked:
+            raise
+        except Exception as e:
+            out["error"] = f"No answer from the engine ECU ({type(e).__name__})."
+            return out
+        say("READY", vitals(kwp))
+        last, fails = time.monotonic(), 0
+        while True:
+            cmd = next_command(1.0)
+            if cmd == "quit":
+                return out
+            if cmd in TESTS:
+                say("RESULT", run_test(kwp, cmd))
+                last = time.monotonic()
+                continue
+            if cmd:
+                continue
+            if time.monotonic() - last > IDLE_LIMIT:
+                out["idle"] = True
+                return out
+            v = vitals(kwp)                # a read a second also keeps the session open
+            fails = 0 if v["rpm"] is not None or v["volts"] is not None else fails + 1
+            say("STATUS", v)
+            if fails >= 3:
+                out["error"] = "The engine ECU stopped answering."
+                return out
+    finally:
+        t.release()
+
+if __name__ == "__main__":
+    try:
+        result = main(sys.argv[1])
+    except KeyboardInterrupt:
+        result = {"stopped": True}
+    except Blocked as e:
+        result = {"error": str(e), "blocked": blocked}
+    say("END", result)
+"""
+
+ABS_BENCH_HELPER = PORT_GUARD + BENCH_COMMON + r"""
+import json, signal, sys, time
+from d2diag.kline import KLine
+from d2diag.kwp2000 import KWP2000, NegativeResponse
+from d2diag.transport import SerialTransport
+from d2diag.slabs import SLABS_ADDRESS, Slabs
+
+H = bytes.fromhex
+READS = {0x81, 0x82, 0x1A, 0x21, 0x3E, 0x20}
+POWER_START = H("3122 0400 49c4") + bytes(8)
+POWER_STOP = H("3122 0400 4000") + bytes(8)
+MODULATOR = [H("3122") + bytes([sub]) + H("00c07d00bb") + bytes(6) for sub in (0x11, 0x12, 0x13, 0x14)]
+WRITES = {POWER_START, POWER_STOP, *MODULATOR}
+STANDSTILL = "7c 00 7c 00 7c 00 7c 00"   # 21 43 with the wheels still
+POWER_MAX = 10.0    # seconds: the stop goes out by then if nobody presses Stop sooner
+STEP_GAP = 2.3      # seconds between modulator bleed steps, the factory tool's cadence
+IDLE_LIMIT = 300
+
+def ok(payload):
+    return bool(payload) and (payload[0] in READS or payload in WRITES)
+
+install_port_guard(ok, SLABS_ADDRESS)
+
+def guard(fn):
+    def wrapped(data, *a, **k):
+        data = bytes(data)
+        if not ok(data):
+            blocked.append(data[:4].hex(" "))
+            raise Blocked("blocked a request: " + data[:6].hex(" "))
+        return fn(data, *a, **k)
+    return wrapped
+
+def stop(*_):
+    raise KeyboardInterrupt
+signal.signal(signal.SIGTERM, stop)
+
+def say(kind, obj):
+    print(kind + " " + json.dumps(obj), flush=True)
+
+def speeds(s):
+    try:
+        return s.read_data(0x43).hex(" ")
+    except Blocked:
+        raise
+    except Exception:
+        return None
+
+def send(kwp, payload):
+    out = {}
+    try:
+        out["answer"] = kwp.request(payload[0], payload[1:]).hex(" ")
+        out["done"] = True
+    except Blocked:
+        raise
+    except NegativeResponse as e:
+        out["refused"] = str(e)           # the unit said no: nothing happened
+    except Exception as e:
+        out["noreply"] = f"{type(e).__name__}: {e}"   # no clear answer: it may have happened
+    return out
+
+def power_bleed(s, kwp):
+    out = {"cmd": "power_bleed", "speeds": speeds(s)}
+    if out["speeds"] != STANDSTILL:
+        out["refused"] = "standstill"
+        return out
+    say("BUSY", {"cmd": "power_bleed", "max": POWER_MAX})
+    started, interrupted, t0 = False, False, time.monotonic()
+    try:
+        started = True                    # before the send: if it times out, the pump may be running
+        out.update(send(kwp, POWER_START))
+        if out.get("refused"):
+            started = False
+            return out
+        beat = time.monotonic()
+        while time.monotonic() - t0 < POWER_MAX:
+            cmd = next_command(0.25)
+            if cmd in ("power_stop", "quit"):
+                out["stopped_by"] = "you"
+                if cmd == "quit":
+                    put_back("quit")
+                break
+            if time.monotonic() - beat >= 1.0:
+                beat = time.monotonic()
+                try:
+                    s.tester_present()
+                except Blocked:
+                    raise
+                except Exception:
+                    pass
+    except KeyboardInterrupt:
+        interrupted = True
+        out["stopped_by"] = "stop"
+    finally:
+        out["ran"] = round(time.monotonic() - t0, 1)
+        if started:
+            old = signal.signal(signal.SIGTERM, signal.SIG_IGN)   # nothing may cut the stop short
+            try:
+                out["stop"] = send(kwp, POWER_STOP)
+            finally:
+                signal.signal(signal.SIGTERM, old)
+    if interrupted:
+        say("RESULT", out)
+        raise KeyboardInterrupt
+    return out
+
+def modulator_bleed(s, kwp):
+    out = {"cmd": "modulator_bleed", "speeds": speeds(s), "steps": []}
+    if out["speeds"] != STANDSTILL:
+        out["refused"] = "standstill"
+        return out
+    say("BUSY", {"cmd": "modulator_bleed", "steps": len(MODULATOR)})
+    for i, p in enumerate(MODULATOR, 1):
+        step = send(kwp, p)
+        out["steps"].append(step)
+        say("STEP", {"cmd": "modulator_bleed", "step": i})
+        if not step.get("done"):
+            break                         # a step the unit refused or didn't answer ends it
+        if i < len(MODULATOR):
+            time.sleep(STEP_GAP)          # nothing is sent between steps, as the factory tool does
+    out["done"] = len(out["steps"]) == len(MODULATOR) and all(x.get("done") for x in out["steps"])
+    return out
+
+def main(port):
+    kline = KLine(SerialTransport(port, timeout=1.0), target=SLABS_ADDRESS)
+    kline.request = guard(kline.request)
+    kline.converse = guard(kline.converse)
+    kwp = KWP2000(kline, tolerant=True)
+    s = Slabs(kwp)
+    s.open()
+    out = {}
+    try:
+        try:
+            s.establish(attempts=3, progress=lambda m: print("progress:", m, flush=True))
+        except Blocked:
+            raise
+        except Exception as e:
+            out["error"] = f"No answer from the ABS unit ({type(e).__name__})."
+            return out
+        sp = speeds(s)
+        say("READY", {"speeds": sp, "still": sp == STANDSTILL})
+        last, fails = time.monotonic(), 0
+        while True:
+            cmd = next_command(1.5)
+            if cmd == "quit":
+                return out
+            if cmd in ("power_bleed", "modulator_bleed"):
+                say("RESULT", (power_bleed if cmd == "power_bleed" else modulator_bleed)(s, kwp))
+                last = time.monotonic()
+                continue
+            if cmd:
+                continue                  # power_stop with nothing running: nothing to do
+            if time.monotonic() - last > IDLE_LIMIT:
+                out["idle"] = True
+                return out
+            sp = speeds(s)                # a read every 1.5 s also keeps the session open
+            fails = 0 if sp else fails + 1
+            say("STATUS", {"speeds": sp, "still": sp == STANDSTILL})
+            if fails >= 3:
+                out["error"] = "The ABS unit stopped answering."
+                return out
+    finally:
+        s.release()   # ends the session, so the unit takes its pump and valves back
+
+if __name__ == "__main__":
+    try:
+        result = main(sys.argv[1])
+    except KeyboardInterrupt:
+        result = {"stopped": True}
+    except Blocked as e:
+        result = {"error": str(e), "blocked": blocked}
+    say("END", result)
+"""
+
+
+class Bench:
+    """A held connection for tests that switch things on, one unit at a time, like a Nanocom:
+    connect once, then run one test at a time when asked. The helper owns the session and takes
+    commands on stdin. It lets go when asked, when nobody has looked at the screen for 20 s, or
+    after five minutes without a test."""
+
+    def __init__(self, what, helper, commands, stop_commands=()):
+        self.what, self.helper = what, helper
+        self.commands, self.stop_commands = commands, set(stop_commands)
+        self.lock = threading.Lock()
+        self.proc, self.running, self.ready, self.busy, self.step = None, False, False, None, None
+        self.progress, self.status, self.results = [], None, []
+        self.error, self.log, self.end = None, "", None
+        self.started = self.seen_at = 0.0
+
+    def state(self):
+        with self.lock:
+            self.seen_at = time.monotonic()
+            return {"running": self.running, "ready": self.ready, "busy": self.busy, "step": self.step,
+                    "progress": self.progress[-6:], "status": self.status, "results": self.results[-12:],
+                    "elapsed": int(time.monotonic() - self.started) if self.running else None,
+                    "error": self.error, "log": self.log, "end": self.end}
+
+    def start(self):
+        if not (D2_DIR / "src" / "d2diag").exists():
+            raise LaunchError("discovery2-diag isn't installed. Run td5-setup.sh on the Pi.")
+        cable = find_cable()
+        if not cable:
+            raise LaunchError("No USB cable found. Plug the KKL cable into the Pi and the truck, then try again.")
+        with self.lock:
+            if self.running:
+                return                      # already connected, or connecting
+        cable_free_for_check()
+        with self.lock:
+            if self.running:
+                return
+            claim_cable(self.what)
+            self.running, self.ready, self.busy, self.step = True, False, None, None
+            self.progress, self.status, self.results = [], None, []
+            self.error, self.log, self.end = None, "", None
+            self.started = self.seen_at = time.monotonic()
+        threading.Thread(target=self._run, args=(cable,), daemon=True).start()
+
+    def run(self, cmd):
+        if cmd not in self.commands and cmd not in self.stop_commands:
+            raise LaunchError("Unknown test.")
+        with self.lock:
+            if not self.ready or not self.proc:
+                raise LaunchError("Not connected yet. Wait for it to connect.")
+            if self.busy and cmd not in self.stop_commands:
+                raise LaunchError("A test is still running. Wait for it to finish.")
+            p = self.proc
+            if cmd not in self.stop_commands:
+                self.busy, self.step = cmd, None      # until its result comes back
+        try:
+            p.stdin.write(cmd + "\n")
+            p.stdin.flush()
+        except (OSError, ValueError):
+            with self.lock:
+                self.busy = None
+            raise LaunchError("The connection has closed. Connect again.")
+
+    def stop(self):
+        with self.lock:
+            p = self.proc
+        if not p or p.poll() is not None:
+            return
+        try:
+            p.stdin.write("quit\n")
+            p.stdin.flush()
+        except (OSError, ValueError):
+            pass
+
+        def make_sure():
+            try:
+                p.wait(12)        # a power bleed sends its stop first
+            except subprocess.TimeoutExpired:
+                p.terminate()
+                try:
+                    p.wait(10)
+                except subprocess.TimeoutExpired:
+                    p.kill()
+        threading.Thread(target=make_sure, daemon=True).start()
+
+    def yield_cable(self):
+        """Before another job takes the cable: let go if idle, but never cut a test short."""
+        with self.lock:
+            running, busy = self.running, self.busy
+        if not running:
+            return
+        if busy:
+            raise LaunchError(f"A test is running on {self.what}. Wait for it to finish.")
+        self.stop()
+        for _ in range(150):
+            if not self.running:
+                return
+            time.sleep(0.1)
+
+    def _take(self, line):
+        kind, _, rest = line.partition(" ")
+        if line.startswith("progress:"):
+            with self.lock:
+                self.progress.append(line.split(":", 1)[1].strip().replace("funktionell", "functional"))
+            return
+        if kind not in ("READY", "STATUS", "BUSY", "STEP", "RESULT", "END"):
+            return
+        try:
+            data = json.loads(rest)
+        except ValueError:
+            return
+        with self.lock:
+            if kind in ("READY", "STATUS"):
+                self.status = data
+                self.ready = True
+            elif kind == "BUSY":
+                self.busy = data.get("cmd")
+            elif kind == "STEP":
+                self.step = data.get("step")
+            elif kind == "RESULT":
+                data["t"] = int(time.monotonic() - self.started)
+                self.results.append(data)
+                self.busy, self.step = None, None
+            elif kind == "END":
+                self.end = data
+
+    def _run(self, cable):
+        lines = []
+        try:
+            MGR.stop()   # it needs the cable to itself
+            proc = subprocess.Popen([sys.executable, "-c", self.helper, cable], cwd=D2_DIR,
+                                    env={**os.environ, "PYTHONPATH": "src"}, stdin=subprocess.PIPE,
+                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+            with self.lock:
+                self.proc = proc
+            watchdog = threading.Timer(45 * 60, proc.terminate)   # never hold the cable for ever
+            watchdog.start()
+
+            def idle_stop():   # let go when nobody is looking at the screen, unless a test is running
+                while proc.poll() is None:
+                    time.sleep(2)
+                    with self.lock:
+                        idle = not self.busy and time.monotonic() - self.seen_at > 20
+                    if idle:
+                        self.stop()
+                        return
+            threading.Thread(target=idle_stop, daemon=True).start()
+            try:
+                for line in proc.stdout:
+                    line = line.rstrip()
+                    lines.append(line)
+                    del lines[:-200]
+                    self._take(line)
+                try:
+                    proc.wait(timeout=15)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+            finally:
+                watchdog.cancel()
+                line_used()
+            with self.lock:
+                if self.end is None:
+                    self.error, self.log = "It stopped before it finished.", "\n".join(lines[-15:])
+                elif self.end.get("error"):
+                    self.error, self.log = self.end["error"], "\n".join(lines[-15:])
+        except Exception as e:  # noqa: BLE001
+            with self.lock:
+                self.error, self.log = f"{type(e).__name__}: {e}", "\n".join(lines[-15:])
+        finally:
+            free_cable()   # before running goes False, so a waiting yield_cable finds it free
+            with self.lock:
+                self.running, self.ready, self.busy, self.step, self.proc = False, False, None, None, None
+
+
+ENGINE_TESTS = {"fuel_pump": "Fuel pump", "mil_lamp": "Engine warning lamp", "glow_plugs": "Glow plugs",
+                "rev_counter": "Rev counter", "temp_gauge": "Temp gauge",
+                **{f"injector_{n}": f"Injector {n}" for n in range(1, 6)}}
+BENCHES = {
+    "engine": Bench("the engine output tests", ENGINE_BENCH_HELPER, ENGINE_TESTS),
+    "abs": Bench("the ABS bleed", ABS_BENCH_HELPER, {"power_bleed": "Power bleed",
+                                                     "modulator_bleed": "Modulator bleed"},
+                 stop_commands=("power_stop",)),
+}
+
+
 # --- HTTP -----------------------------------------------------------------------------
 
 class Handler(BaseHTTPRequestHandler):
@@ -1972,6 +2531,11 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, ECU.state())
         if self.path == "/api/abstools":
             return self._json(200, ABS_TOOLS.state())
+        if self.path.startswith("/api/bench/") and self.path.count("/") == 3:
+            bench = BENCHES.get(self.path.rsplit("/", 1)[-1])
+            if not bench:
+                return self._json(404, {"error": "Unknown bench."})
+            return self._json(200, bench.state())
         if self.path == "/api/enginefaults":
             return self._json(200, ENGINE_FAULTS.state())
         self._send(404, "Not found", "text/plain")
@@ -1996,6 +2560,8 @@ class Handler(BaseHTTPRequestHandler):
             if tool not in TOOLS:
                 return self._json(404, {"error": "Unknown tool."})
             ABS_TOOLS.yield_cable()
+            for bench in BENCHES.values():
+                bench.yield_cable()
             MGR.start(tool)
             return self._json(200, MGR.status())
         if p == "/api/stop":
@@ -2030,6 +2596,20 @@ class Handler(BaseHTTPRequestHandler):
         if p == "/api/abstools/stop":
             ABS_TOOLS.stop()
             return self._json(200, ABS_TOOLS.state())
+        if p.startswith("/api/bench/"):
+            parts = p.split("/")[3:]            # engine/connect, abs/run/power_bleed, ...
+            bench = BENCHES.get(parts[0]) if parts else None
+            if not bench or len(parts) < 2:
+                return self._json(404, {"error": "Unknown bench."})
+            if parts[1:] == ["connect"]:
+                bench.start()
+            elif parts[1:] == ["disconnect"]:
+                bench.stop()
+            elif len(parts) == 3 and parts[1] == "run":
+                bench.run(parts[2])
+            else:
+                return self._json(404, {"error": "Unknown bench action."})
+            return self._json(200, bench.state())
         if p in ("/api/enginefaults/read", "/api/enginefaults/clear"):
             ENGINE_FAULTS.start(p.rsplit("/", 1)[1])
             return self._json(200, ENGINE_FAULTS.state())
@@ -2142,11 +2722,8 @@ PAGE_TEMPLATE = r"""<!doctype html>
 
   /* ---- home ---- */
   #chooser { display:flex; flex-direction:column; gap:12px; }
-  .home-grid { flex:1; display:grid; grid-template-columns:1.45fr 1fr; gap:24px; min-height:0; }
   .group { display:flex; flex-direction:column; gap:10px; min-height:0; }
   .group > h2 { margin:0; font-size:15px; font-weight:700; color:var(--muted); }
-  .tools { flex:1; display:grid; grid-template-columns:1fr 1fr; gap:12px; }
-  .tiles-col { flex:1; display:flex; flex-direction:column; gap:12px; min-height:0; }
   .tile { position:relative; display:flex; flex-direction:column; align-items:flex-start; gap:4px;
           min-height:0; padding:14px 16px; border:2px solid var(--rivet); border-radius:12px;
           background:var(--alloy); text-align:left; }
@@ -2162,14 +2739,6 @@ PAGE_TEMPLATE = r"""<!doctype html>
   .tag { margin-top:8px; padding:2px 9px; border:2px solid currentColor; border-radius:6px;
          font-size:13px; font-weight:700; background:var(--paper); }
   .tag.ro { color:var(--go); }  .tag.rw { color:var(--amber-ink); }
-  .tests { flex:1; display:flex; flex-direction:column; gap:10px; min-height:0; }
-  .test { flex:1; min-height:0; display:grid; grid-template-columns:112px 1fr; align-items:center; gap:16px;
-          padding:8px 14px 8px 8px; border:2px solid var(--rivet); border-radius:12px;
-          background:var(--paper); text-align:left; }
-  .test:active { background:var(--alloy); border-color:var(--bronze); }
-  .test .lamp { align-self:stretch; min-height:56px; font-size:17px; }
-  .test b { display:block; font-size:21px; font-weight:800; }
-  .test .desc { display:block; margin-top:2px; font-size:14px; color:var(--muted); }
   .home-foot { display:flex; align-items:center; gap:8px; padding-top:10px; border-top:2px solid var(--alloy); }
   .home-foot .note { flex:1; }
 
@@ -2273,6 +2842,65 @@ PAGE_TEMPLATE = r"""<!doctype html>
   .faults.eng li.stored::before { background:var(--amber); }
   .fc-actions { display:flex; gap:10px; }
   .fc-actions .btn { flex:1; min-height:46px; padding:0 12px; }
+
+  /* ---- home: start here, engine ECU, ABS ---- */
+  .home3 { flex:1; min-height:0; display:grid; grid-template-columns:1fr 1fr 1fr; gap:16px; }
+  .col { display:flex; flex-direction:column; gap:9px; min-height:0; }
+  .col > h2 { margin:0; font-size:15px; font-weight:700; color:var(--muted); }
+  .tile.hero { flex:2.3; }
+  .tile.hero b { font-size:30px; }
+  .tile.hero .desc { margin-top:6px; }
+  .item { flex:1; min-height:0; max-height:118px; display:grid; grid-template-columns:86px 1fr; align-items:center;
+          gap:12px; padding:7px 12px 7px 7px; border:2px solid var(--rivet); border-radius:12px;
+          background:var(--paper); text-align:left; }
+  .item:active { background:var(--alloy); border-color:var(--bronze); }
+  .item .lamp { align-self:stretch; min-height:46px; padding:4px; font-size:13.5px; }
+  .item .lamp.icon { color:var(--bronze); background:var(--paper); }
+  .item b { display:block; font-size:19px; font-weight:800; line-height:1.15; }
+  .item .desc { display:block; margin-top:2px; font-size:13.5px; line-height:1.3; color:var(--muted); }
+  .home-foot .other { font-size:14px; font-weight:700; color:var(--muted); }
+  .home-foot .btn.quiet { padding:0 10px; }
+
+  /* ---- quick check ---- */
+  .qc { flex:1; min-height:0; overflow-y:auto; display:flex; flex-direction:column; gap:8px; }
+  .qc-row { display:grid; grid-template-columns:150px 120px 1fr auto; align-items:center; gap:14px;
+            padding:8px 12px; border:2px solid var(--rivet); border-radius:12px; background:var(--paper); }
+  .qc-row h2 { margin:0; font-size:18px; font-weight:800; }
+  .qc-row .lamp { min-height:44px; }
+  .qc-row p { margin:0; font-size:15px; }
+  .qc-row .fine { margin-top:2px; font-size:13px; color:var(--muted); }
+  .qc-row .btn { min-height:42px; }
+
+  /* ---- benches: output tests and ABS bleed ---- */
+  .bench { flex:1; min-height:0; display:grid; grid-template-columns:300px 1fr; gap:14px; }
+  .bench-side, .bench-main { display:flex; flex-direction:column; gap:10px; min-height:0; }
+  .bench-card { padding:10px 14px; border:2px solid var(--rivet); border-radius:12px; background:var(--paper); }
+  .bench-card h2 { margin:0; font-size:18px; font-weight:800; }
+  .bench-card h3, .bench-main > h3 { margin:0 0 4px; font-size:15px; font-weight:800; }
+  .bench-card .note { font-size:14px; }
+  .readings { display:flex; gap:22px; margin-top:8px; font-size:13px; color:var(--muted); }
+  .readings b { display:block; font-size:24px; font-weight:800; color:var(--bronze); }
+  .bench-note { flex:1; min-height:0; overflow-y:auto; font-size:14px; line-height:1.4; }
+  .bench-note p { margin:0 0 6px; }
+  .bench-note .lead { font-size:15px; font-weight:700; }
+  .bench-note.warn { padding:8px 10px; border-radius:10px; background:var(--amber-wash); }
+  .ot-grid { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+  .ot-inj { display:grid; grid-template-columns:repeat(5, 1fr); gap:8px; }
+  .ot { display:flex; flex-direction:column; align-items:flex-start; justify-content:center; gap:2px; min-height:62px;
+        padding:6px 12px; border:2px solid var(--rivet); border-radius:10px; background:var(--paper); text-align:left; }
+  .ot:active { background:var(--alloy-press); }
+  .ot b { font-size:17px; font-weight:800; }
+  .ot span { font-size:12.5px; line-height:1.25; color:var(--muted); }
+  .ot.done { border-color:var(--go); }
+  .ot.no { border-color:var(--amber); }
+  .ot.running { background:var(--amber-wash); border-color:var(--amber); }
+  .ot:disabled { opacity:.5; }
+  .ot-inj .ot { align-items:center; text-align:center; padding:6px; }
+  .steps ol { margin:0; padding-left:20px; font-size:14px; line-height:1.4; }
+  .steps li { margin:0 0 6px; }
+  .steps .fine { margin:4px 0 0; font-size:13px; color:var(--muted); }
+  .bl-acts { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+  .bl-acts .note { min-height:38px; margin-bottom:8px; }
   details { border:2px solid var(--alloy); border-radius:10px; }
   summary { min-height:40px; display:flex; align-items:center; padding:0 12px; font-weight:700; color:var(--muted); cursor:pointer; }
   details pre { border-radius:0 0 8px 8px; }
@@ -2372,8 +3000,8 @@ PAGE_TEMPLATE = r"""<!doctype html>
   <nav class="seg" aria-label="Screens">
     <button type="button" id="home" aria-current="page">Home</button>
     <button type="button" id="gauges-nav">Gauges</button>
-    <button type="button" data-tool="d2" aria-pressed="false">Dashboard</button>
-    <button type="button" data-tool="openhood" aria-pressed="false">openhood</button>
+    <button type="button" data-tool="d2" aria-pressed="false" hidden>Dashboard</button>
+    <button type="button" data-tool="openhood" aria-pressed="false" hidden>openhood</button>
   </nav>
   <div id="chips">
     <button type="button" class="chip" id="chip-rec" hidden><span></span></button>
@@ -2396,68 +3024,144 @@ PAGE_TEMPLATE = r"""<!doctype html>
 </header>
 <main>
   <section id="chooser" class="panel">
-    <div class="home-grid">
-      <div class="group">
-        <h2>Live data</h2>
-        <div class="tiles-col">
-        <button type="button" class="tile wide" id="open-gauges">
-          <svg width="64" height="64" viewBox="0 0 64 64" aria-hidden="true">
-            <circle cx="32" cy="32" r="29" fill="#fff" stroke="currentColor" stroke-width="3"/>
-            <path d="M14 46 A21 21 0 1 1 50 46" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-dasharray="2 6.2"/>
-            <path d="M44.4 17 A21 21 0 0 1 50 46" fill="none" stroke="#c62d22" stroke-width="4"/>
-            <path d="M32 32 L20 18" stroke="currentColor" stroke-width="4" stroke-linecap="round"/>
-            <circle cx="32" cy="32" r="4.5" fill="currentColor"/>
-          </svg>
-          <span><b>Gauges</b><span class="sub" style="display:block">Rev counter, boost, coolant and more, live from the engine ECU.</span></span>
-          <span class="go">Show</span>
+    <div class="home3">
+      <div class="col">
+        <h2>Start here</h2>
+        <button type="button" class="tile hero" id="open-quick">
+          <span class="lamp sm" id="lamp-quick">Not run</span>
+          <b>Quick check</b>
+          <span class="desc">Engine and ABS fault codes, the battery and the coolant, in one go. Read-only, about two minutes.</span>
+          <span class="go">Run it</span>
         </button>
-        <div class="tools">
-          <button type="button" class="tile" data-tool="d2">
-            <span class="lamp sm pass" data-running="d2" hidden>Running</span>
-            <b>Dashboard</b>
-            <span class="sub">discovery2-diag</span>
-            <span class="tag rw">Can clear faults</span>
-            <span class="desc">Live data, faults and tests on one touch screen. Built on Discovery 2s.</span>
-            <span class="go" data-go="d2">Start</span>
-          </button>
-          <button type="button" class="tile" data-tool="openhood">
-            <span class="lamp sm pass" data-running="openhood" hidden>Running</span>
-            <b>openhood</b>
-            <span class="sub">Engine ECU</span>
-            <span class="tag ro">Read-only</span>
-            <span class="desc">Faults and live data, brake pedal included. Tested on a 1999 Defender.</span>
-            <span class="go" data-go="openhood">Start</span>
-          </button>
-        </div>
-        </div>
+        <button type="button" class="item" id="open-faults">
+          <span class="lamp" id="lamp-faults">Not read</span>
+          <span><b>Fault codes</b><span class="desc">Engine ECU and ABS: read them, and clear them if you choose.</span></span>
+        </button>
       </div>
-      <div class="group">
-        <h2>Checks</h2>
-        <div class="tests">
-          <button type="button" class="test" id="open-faults">
-            <span class="lamp" id="lamp-faults">Not read</span>
-            <span><b>Fault codes</b><span class="desc">Engine ECU and ABS: read them, clear them if you choose.</span></span>
-          </button>
-          <button type="button" class="test" id="open-brake">
-            <span class="lamp" id="lamp-brake">Not run</span>
-            <span><b>Brake switch test</b><span class="desc">Four pedal readings through the engine ECU.</span></span>
-          </button>
-          <button type="button" class="test" id="open-abs">
-            <span class="lamp" id="lamp-abs">Not run</span>
-            <span><b>ABS check</b><span class="desc">Wabco faults, live view, clear codes, pump run.</span></span>
-          </button>
-          <button type="button" class="test" id="open-ecu">
-            <span class="lamp" id="lamp-ecu">Not read</span>
-            <span><b>ECU info</b><span class="desc">Map and tune names, part number. Read once and kept.</span></span>
-          </button>
-        </div>
+      <div class="col">
+        <h2>Engine ECU</h2>
+        <button type="button" class="item" id="open-gauges">
+          <span class="lamp icon" aria-hidden="true">
+            <svg width="40" height="40" viewBox="0 0 64 64">
+              <circle cx="32" cy="32" r="29" fill="#fff" stroke="currentColor" stroke-width="4"/>
+              <path d="M44.4 17 A21 21 0 0 1 50 46" fill="none" stroke="#c62d22" stroke-width="5"/>
+              <path d="M32 32 L20 18" stroke="currentColor" stroke-width="5" stroke-linecap="round"/>
+              <circle cx="32" cy="32" r="5" fill="currentColor"/>
+            </svg>
+          </span>
+          <span><b>Live data</b><span class="desc">Gauges, injector balance and the pedal tracks. Record a drive.</span></span>
+        </button>
+        <button type="button" class="item" id="open-outputs">
+          <span class="lamp" id="lamp-outputs">Not run</span>
+          <span><b>Output tests</b><span class="desc">Fuel pump, glow plugs, warning lamp, gauges, injector click.</span></span>
+        </button>
+        <button type="button" class="item" id="open-brake">
+          <span class="lamp" id="lamp-brake">Not run</span>
+          <span><b>Brake switch</b><span class="desc">Four pedal readings, with a pass or fail.</span></span>
+        </button>
+        <button type="button" class="item" id="open-ecu">
+          <span class="lamp" id="lamp-ecu">Not read</span>
+          <span><b>ECU info</b><span class="desc">Map and tune names, part number. Read once and kept.</span></span>
+        </button>
+      </div>
+      <div class="col">
+        <h2>ABS</h2>
+        <button type="button" class="item" id="open-abs">
+          <span class="lamp" id="lamp-abs">Not run</span>
+          <span><b>ABS check</b><span class="desc">Faults with hints, wheel sensors and a live view.</span></span>
+        </button>
+        <button type="button" class="item" id="open-pump">
+          <span class="lamp" id="lamp-pump">Not run</span>
+          <span><b>Pump run</b><span class="desc">Runs the ABS pump once, with the wheels still.</span></span>
+        </button>
+        <button type="button" class="item" id="open-bleed">
+          <span class="lamp" id="lamp-bleed">Not run</span>
+          <span><b>Bleed</b><span class="desc">Power bleed and modulator bleed, guided.</span></span>
+        </button>
       </div>
     </div>
     <div class="home-foot">
       <p class="note" id="running"></p>
       <button type="button" class="btn" id="stop" hidden>Stop it</button>
+      <span class="other">Other tools:</span>
+      <button type="button" class="btn quiet" data-tool="d2">Dashboard</button>
+      <button type="button" class="btn quiet" data-tool="openhood">openhood</button>
       <button type="button" class="btn quiet" id="open-net">Network and SSH</button>
       <button type="button" class="btn quiet" id="update">Update tools</button>
+    </div>
+  </section>
+
+  <section id="quick" class="panel work" hidden>
+    <div class="panel-head">
+      <button type="button" class="btn back">Back</button>
+      <h1>Quick check</h1>
+      <button type="button" class="btn primary" id="qc-run">Run it</button>
+    </div>
+    <ul class="pre"><li>Ignition on</li><li>Engine off or idling</li><li>Read-only, about two minutes</li></ul>
+    <div class="qc" id="qc-list"></div>
+  </section>
+
+  <section id="outputs" class="panel work" hidden>
+    <div class="panel-head">
+      <button type="button" class="btn back">Back</button>
+      <h1>Output tests</h1>
+      <button type="button" class="btn primary" id="ot-conn">Connect</button>
+    </div>
+    <ul class="pre"><li>Ignition on</li><li>Engine off</li><li>Truck parked</li></ul>
+    <div class="bench">
+      <div class="bench-side">
+        <div class="bench-card">
+          <div class="fc-head"><h2>Engine ECU</h2><span class="lamp sm" id="ot-lamp">Not connected</span></div>
+          <div class="readings" id="ot-read"></div>
+        </div>
+        <div class="bench-note" id="ot-note"></div>
+      </div>
+      <div class="bench-main">
+        <div class="ot-grid" id="ot-tests"></div>
+        <h3>Injector click</h3>
+        <div class="ot-inj" id="ot-inj"></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="bleed" class="panel work" hidden>
+    <div class="panel-head">
+      <button type="button" class="btn back">Back</button>
+      <h1>ABS bleed</h1>
+      <button type="button" class="btn primary" id="bl-conn">Connect</button>
+    </div>
+    <ul class="pre"><li>Ignition on, engine off</li><li>Wheels still</li><li>Reservoir full</li></ul>
+    <div class="bench">
+      <div class="bench-side">
+        <div class="bench-card steps">
+          <ol>
+            <li>Bleed the brakes by hand first, the usual way, and top up the reservoir. Never let it run dry.</li>
+            <li><b>Power bleed</b> each caliper in turn: open its nipple with a tube into a bottle, press Power bleed, and close the nipple when the pump stops. Top up between wheels.</li>
+            <li><b>Modulator bleed</b> once, to flush the valves inside the modulator.</li>
+            <li>Bleed by hand again to finish. Check the pedal is firm before you drive.</li>
+          </ol>
+          <p class="fine">If the workshop manual says otherwise, follow the manual.</p>
+        </div>
+      </div>
+      <div class="bench-main">
+        <div class="bench-card">
+          <div class="fc-head"><h2>ABS unit</h2><span class="lamp sm" id="bl-lamp">Not connected</span></div>
+          <p class="note" id="bl-read"></p>
+        </div>
+        <div class="bl-acts">
+          <div class="bench-card">
+            <h3>Power bleed</h3>
+            <p class="note" id="bl-power-note">Runs the pump for up to 10 seconds. Stop ends it sooner.</p>
+            <div class="fc-actions" id="bl-power"></div>
+          </div>
+          <div class="bench-card">
+            <h3>Modulator bleed</h3>
+            <p class="note" id="bl-mod-note">Four valve steps, 2.3 seconds apart, about 7 seconds.</p>
+            <div class="fc-actions" id="bl-mod"></div>
+          </div>
+        </div>
+        <div class="bench-note" id="bl-note"></div>
+      </div>
     </div>
   </section>
 
@@ -2633,7 +3337,13 @@ let poll = null, busy = false, lastHealth = null;
 let liveOn = false;  // the live ABS view has a session open on the Pi
 
 function show(which) {
-  for (const id of ["chooser", "gauges", "network", "brake", "abs", "abstool", "abslive", "ecu", "faults", "message"]) $("#" + id).hidden = which !== id;
+  for (const id of ["chooser", "gauges", "network", "brake", "abs", "abstool", "abslive", "ecu", "faults", "quick",
+                    "outputs", "bleed", "message"]) $("#" + id).hidden = which !== id;
+  // Leaving a bench's screen lets go of its unit (the Pi also does after 20 s unseen).
+  if (bench.key && which !== (bench.key === "engine" ? "outputs" : "bleed")) {
+    api(`/api/bench/${bench.key}/disconnect`, "POST").catch(() => {});
+    bench.key = null;
+  }
   // Leaving the live view ends its session with the ABS unit (the Pi also stops it after 15 s unseen).
   if (which !== "abslive" && liveOn) { liveOn = false; api("/api/abstools/stop", "POST").catch(() => {}); }
   view.hidden = which !== "view";
@@ -2680,6 +3390,7 @@ async function api(path, method = "GET") {
 
 /* ---- tools ---- */
 function openTool(st) {
+  toolTabs(st.tool);
   setActive(st.tool);
   if (view.dataset.src !== st.url) { view.src = st.url; view.dataset.src = st.url; }
   show("view");
@@ -2738,20 +3449,21 @@ function absLamp(st) {
 async function goHome() {
   stopPolling(); busy = false;
   show("chooser");
-  const [st, bt, abs, ecu, eng, tools] = await Promise.all(["/api/status", "/api/braketest", "/api/abscheck",
-    "/api/ecuinfo", "/api/enginefaults", "/api/abstools"].map((p) => api(p).catch(() => null)));
+  const [st, bt, abs, ecu, eng, tools, ob, bb] = await Promise.all(["/api/status", "/api/braketest", "/api/abscheck",
+    "/api/ecuinfo", "/api/enginefaults", "/api/abstools", "/api/bench/engine", "/api/bench/abs"]
+    .map((p) => api(p).catch(() => null)));
   const running = st && st.tool && st.state !== "exited" ? st.tool : null;
   $("#running").textContent = running ? `${NAMES[running]} is running.` : "One thing uses the cable at a time.";
   $("#stop").hidden = !running;
-  document.querySelectorAll("[data-running]").forEach((l) => {
-    l.hidden = l.dataset.running !== running;
-    l.closest(".tile").classList.toggle("running", l.dataset.running === running);
-  });
-  document.querySelectorAll("[data-go]").forEach((g) => { g.textContent = g.dataset.go === running ? "Open" : "Start"; });
+  toolTabs(running);
   setLamp($("#lamp-brake"), brakeLamp(bt));
   setLamp($("#lamp-abs"), absLamp(abs));
   setLamp($("#lamp-ecu"), ecuLamp(ecu));
   setLamp($("#lamp-faults"), faultsLamp(eng, abs, tools));
+  setLamp($("#lamp-quick"), quickLamp(eng, abs), "sm");
+  setLamp($("#lamp-outputs"), benchHomeLamp(ob));
+  setLamp($("#lamp-bleed"), benchHomeLamp(bb));
+  setLamp($("#lamp-pump"), pumpLamp(tools));
 }
 
 /* ---- status lamps ---- */
@@ -3835,6 +4547,300 @@ $("#faults").addEventListener("click", (ev) => {
   return fcStart(act === "read" ? "/api/abscheck" : "/api/abstools/clear");
 });
 $("#fc-both").addEventListener("click", () => { fc.engine = fc.abs = "list"; fc.chain = true; fcStart("/api/enginefaults/read"); });
+
+/* ---- Home lamps for the newer items ---- */
+function benchLamp(st) {
+  if (!st) return ["", "Not run"];
+  if (st.running && !st.ready) return ["check busy", "Connecting"];
+  if (st.busy) return ["check busy", "Running"];
+  if (st.ready) return ["pass", "Connected"];
+  return ["", st.results && st.results.length ? "Done" : "Not run"];
+}
+// Home: leaving a bench's screen disconnects it, so Home shows what was done, not the connection.
+function benchHomeLamp(st) {
+  if (st && st.busy) return ["check busy", "Running"];
+  return ["", st && st.results && st.results.length ? "Done" : "Not run"];
+}
+function pumpLamp(t) {
+  if (!t || t.mode !== "pump") return ["", "Not run"];
+  if (t.running) return ["check busy", "Running"];
+  const r = t.result;
+  if (!r || t.error) return t.error ? ["check", "No answer"] : ["", "Not run"];
+  if (r.done) return ["pass", "Sent"];
+  if (r.refused === "standstill") return ["check", "Not run"];
+  return ["check", r.noreply ? "No reply" : "Refused"];
+}
+function toolTabs(running) {
+  document.querySelectorAll("header [data-tool]").forEach((b) => { b.hidden = b.dataset.tool !== running; });
+}
+
+/* ---- quick check: both fault reads, the battery and the coolant, then one summary ---- */
+// The battery verdicts: about 12.4 V or more at rest is a charged battery, and 13.2 to 14.8 V
+// with the engine running means the alternator is charging.
+function batteryVerdict(v) {
+  if (!v || v.volts === null || v.volts === undefined) return ["", "Not read", "No battery reading from the engine ECU."];
+  const x = v.volts.toFixed(1);
+  if ((v.rpm || 0) > 400) {
+    if (v.volts < 13.2) return ["fail", "Not charging", `${x} V with the engine running: the alternator isn't charging. Check its belt, wiring and fuse.`];
+    if (v.volts > 14.8) return ["fail", "Too high", `${x} V with the engine running: it's over-charging. The alternator's regulator is the usual cause.`];
+    return ["pass", "Charging", `${x} V with the engine running.`];
+  }
+  if (v.volts < 12.0) return ["fail", "Flat", `${x} V with the engine off: the battery is flat or failing.`];
+  if (v.volts < 12.4) return ["check", "Low", `${x} V with the engine off: give the battery a charge.`];
+  return ["pass", "Good", `${x} V with the engine off.`];
+}
+const qc = { chain: null };
+function qcRow(title, lamp, text, fine, btn) {
+  return `<div class="qc-row"><h2>${esc(title)}</h2><span class="lamp ${lamp[0]}">${esc(lamp[1])}</span>` +
+    `<div><p>${esc(text)}</p>${fine ? `<p class="fine">${esc(fine)}</p>` : ""}</div>` +
+    (btn ? `<button type="button" class="btn" data-qc="${btn[0]}">${esc(btn[1])}</button>` : "<span></span>") + "</div>";
+}
+function faultSummary(cur, sto) {
+  const n = (x) => (x === 1 ? "1 fault" : `${x} faults`);
+  return cur || sto ? `${cur ? n(cur) + " there now" : "None there now"}, ${sto ? n(sto) + " stored" : "none stored"}.` : "No faults.";
+}
+function renderQuick(eng, chk, ecu) {
+  const busy = !!(qc.chain || (eng && eng.running) || (chk && chk.running));
+  const run = $("#qc-run");
+  run.disabled = busy;
+  run.textContent = busy ? "Reading…" : eng && eng.result ? "Run again" : "Run it";
+  const er = eng && eng.result, block = er && (er.mode === "clear" ? er.after : er.faults);
+  const v = er && er.mode === "read" ? er.vitals : null;
+  let engText = "Not read yet.", engFine = "";
+  if (eng && eng.running) engText = "Reading the engine ECU…";
+  else if (eng && eng.error) engText = eng.error;
+  else if (block) {
+    engText = faultSummary(counted(block.current).length, counted(block.stored).length);
+    engFine = counted([...(block.current || []), ...(block.stored || [])]).map((f) => f.text).slice(0, 4).join("; ");
+  }
+  const ar = chk && chk.result;
+  let absText = "Not read yet.", absFine = "", absL = absLamp(chk);
+  if (qc.chain === "engine") absText = "Waiting for the engine ECU.";
+  else if (chk && chk.running) absText = "Waking the ABS unit. It can take a minute or more.";
+  else if (chk && chk.error) absText = chk.error;
+  else if (ar && !ar.answered) absText = "The ABS unit didn't answer. Turn the key off and on, then run it again.";
+  else if (ar) {
+    absText = faultSummary(faultCount(ar.current), faultCount(ar.logged));
+    absFine = [...((ar.current && ar.current.faults) || []), ...((ar.logged && ar.logged.faults) || [])]
+      .map((f) => `${f.code} ${f.text}`).filter((x, i, a) => a.indexOf(x) === i).slice(0, 3).join("; ");
+  }
+  const bat = v ? batteryVerdict(v) : eng && eng.running ? ["check busy", "Reading", "Reading…"] : ["", "Not read", "Read with the engine faults."];
+  let cool = ["", "Not read"], coolText = "Read with the engine faults.";
+  if (v && v.coolant !== null && v.coolant !== undefined) {
+    cool = v.coolant >= 110 ? ["fail", "Hot"] : ["pass", "Normal"];
+    coolText = `${Math.round(v.coolant)}°C, ${(v.rpm || 0) > 0 ? `engine at ${v.rpm} rpm` : "engine stopped"}.`;
+  }
+  const s = ecu && ecu.saved && ecu.saved.info;
+  const ecuText = s ? [s.config_tune, s.fuel_tune].filter(Boolean).join(", ") || "Read" : "Not read yet.";
+  $("#qc-list").innerHTML =
+    qcRow("Engine faults", eng && eng.running ? ["check busy", "Reading"] : engineLamp(eng), engText, engFine, ["faults", "Details"]) +
+    qcRow("ABS faults", chk && chk.running ? ["check busy", "Reading"] : absL, absText, absFine, ["abs", "Details"]) +
+    qcRow("Battery", bat, bat[2], v ? "As the engine ECU reads it, with the key on." : "", null) +
+    qcRow("Coolant", cool, coolText, "", null) +
+    qcRow("ECU", ecuLamp(ecu), ecuText, s && s.family ? FAMILY[s.family] || "" : "", ["ecu", "Details"]);
+}
+async function qcTick() {
+  let eng, chk, ecu;
+  try { [eng, chk, ecu] = await Promise.all(["/api/enginefaults", "/api/abscheck", "/api/ecuinfo"].map((p) => api(p))); }
+  catch (e) { return; }
+  if (qc.chain === "engine" && !eng.running) {
+    qc.chain = null;
+    try { await api("/api/abscheck", "POST"); qc.chain = "abs"; chk = await api("/api/abscheck"); }
+    catch (e) { /* shown in the ABS row */ }
+  } else if (qc.chain === "abs" && !chk.running) {
+    qc.chain = null;
+  }
+  renderQuick(eng, chk, ecu);
+}
+async function openQuick() {
+  stopPolling();
+  show("quick");
+  await qcTick();
+  poll = setInterval(qcTick, 1000);
+}
+async function runQuick() {
+  setActive(null); clearView();
+  try { await api("/api/enginefaults/read", "POST"); qc.chain = "engine"; }
+  catch (e) { return message("Couldn't start the Quick check", e.message, e.log, openQuick); }
+  await qcTick();
+}
+
+/* ---- benches: output tests on the engine ECU, and the ABS bleed ---- */
+const OUTPUT_TESTS = [
+  { cmd: "fuel_pump", name: "Fuel pump", look: "Listen at the fuel tank: the pump should run for a few seconds, and the battery dips a little. Silence points to the fuel pump relay, its fuse, the wiring or the pump." },
+  { cmd: "glow_plugs", name: "Glow plugs", look: "The battery should dip while the glow plugs draw current. Little or no dip points to the glow plug relay, its fuse, or the plugs themselves." },
+  { cmd: "mil_lamp", name: "Warning lamp", look: "The engine warning lamp on the dash should light." },
+  { cmd: "rev_counter", name: "Rev counter", look: "The rev counter needle should sweep." },
+  { cmd: "temp_gauge", name: "Temp gauge", look: "The temperature gauge needle should move." },
+];
+const INJ_LOOK = "Listen at the cylinder head, or put a long screwdriver to the injector: it should click once. " +
+  "No click on one cylinder: check its wiring and the red plug on the ECU for oil, then swap the injector with a neighbour and see if the fault follows it.";
+const BENCH_INTRO = {
+  engine: "<p class=\"lead\">These switch real things on.</p><p>Each test runs once, for a few seconds, and only " +
+    "if the engine ECU reads the engine as stopped. Nothing is changed in the ECU's memory.</p><p class=\"fine\">" +
+    "The commands were captured from the factory tool on a Discovery 2 Td5. They haven't been run on this Defender " +
+    "yet: if the ECU refuses one, nothing happens.</p>",
+  abs: "",
+};
+const bench = { key: null, picked: null, powerAt: null };
+function benchTitle(st, who) {
+  if (!st) return "";
+  if (st.running && !st.ready) {
+    const p = st.progress && st.progress.length ? st.progress[st.progress.length - 1] : null;
+    return (p ? CONNECT_STEPS[p] || humanProgress(p).replace("the ABS unit", who).replace("The ABS unit", who) : `Waking the ${who}`) +
+      (st.elapsed !== null && st.elapsed !== undefined ? ` (${clock(st.elapsed)})` : "");
+  }
+  return "";
+}
+function lastOf(st, cmd) {
+  const rs = (st && st.results) || [];
+  for (let i = rs.length - 1; i >= 0; i--) if (rs[i].cmd === cmd) return rs[i];
+  return null;
+}
+function outputLine(r) {
+  if (!r) return ["", "Not run"];
+  if (r.refused === "running") return ["no", "Not run: engine running"];
+  if (r.refused === "no rpm") return ["no", "Not run: no rpm reading"];
+  if (r.refused) return ["no", "The ECU refused it"];
+  if (r.noreply) return ["no", "No reply: it may have run"];
+  const v = r.volts || [], b = r.before && r.before.volts;
+  if (v.length && b) return ["done", `Ran. Battery ${b.toFixed(1)} V, lowest ${Math.min(...v).toFixed(1)} V`];
+  return ["done", "Ran"];
+}
+function renderOutputs(st) {
+  const conn = $("#ot-conn");
+  conn.textContent = st.running ? "Disconnect" : "Connect";
+  conn.className = "btn " + (st.running ? "" : "primary");
+  setLamp($("#ot-lamp"), st.running ? benchLamp(st) : ["", "Not connected"], "sm");
+  const s = st.ready ? st.status || {} : null;
+  $("#ot-read").innerHTML = s
+    ? `<span><b>${s.rpm === null || s.rpm === undefined ? "-" : s.rpm}</b>rpm</span><span><b>${s.volts ? s.volts.toFixed(1) : "-"}</b>volts</span>`
+    : `<span>${esc(benchTitle(st, "engine ECU") || "Connect to run the tests.")}</span>`;
+  const can = st.ready && !st.busy;
+  const btn = (cmd, name, small) => {
+    const r = lastOf(st, cmd), [cls, line] = outputLine(r);
+    const now = st.busy === cmd ? " running" : "";
+    return `<button type="button" class="ot ${cls}${now}" data-ot="${cmd}"${can ? "" : " disabled"}>` +
+      `<b>${esc(name)}</b>${small ? "" : `<span>${esc(st.busy === cmd ? "Running…" : line)}</span>`}` +
+      (small ? `<span>${esc(st.busy === cmd ? "Clicking" : r ? (r.done ? "Clicked" : "Not run") : "")}</span>` : "") + "</button>";
+  };
+  $("#ot-tests").innerHTML = OUTPUT_TESTS.map((t) => btn(t.cmd, t.name)).join("");
+  $("#ot-inj").innerHTML = [1, 2, 3, 4, 5].map((n) => btn(`injector_${n}`, `Cyl ${n}`, true)).join("");
+  const note = $("#ot-note");
+  note.classList.toggle("warn", !!st.error);
+  if (st.error) {
+    note.innerHTML = `<p class="lead">${esc(st.error)}</p><p>Nothing was changed. Check the ignition is on and the cable is in, then connect again.</p>`;
+    return;
+  }
+  const picked = st.busy || bench.picked;
+  const r = picked && lastOf(st, picked);
+  if (picked && (st.busy || r)) {
+    const t = OUTPUT_TESTS.find((x) => x.cmd === picked);
+    const name = t ? t.name : `Injector ${picked.slice(-1)}`;
+    const why = r && r.refused === "running" ? "<p>The engine ECU read the engine as running, so nothing was sent. Stop the engine and leave the key on.</p>" : "";
+    note.innerHTML = `<p class="lead">${esc(name)}${st.busy === picked ? ": running" : ""}</p>${why}<p>${esc(t ? t.look : INJ_LOOK)}</p>`;
+  } else {
+    note.innerHTML = BENCH_INTRO.engine;
+  }
+}
+
+function bleedLine(r) {
+  if (!r) return "";
+  const what = r.cmd === "power_bleed" ? "Power bleed" : "Modulator bleed";
+  if (r.refused === "standstill") return `${what}: not run, a wheel isn't reading still.`;
+  if (r.refused) return `${what}: the ABS unit refused it. Nothing happened.`;
+  if (r.cmd === "power_bleed") {
+    if (r.stop && !r.stop.done) return "Power bleed: the stop wasn't confirmed. If the pump is still running, turn the key off.";
+    if (r.noreply) return `Power bleed: no reply to the start, so it may have run. The stop was sent after ${r.ran} s.`;
+    return `Power bleed: ran ${r.ran} s${r.stopped_by ? ", stopped early" : ""}, and the pump was stopped.`;
+  }
+  if (r.done) return "Modulator bleed: all four steps done.";
+  return `Modulator bleed: stopped at step ${(r.steps || []).length} of 4, as the ABS unit ${(r.steps || []).some((x) => x.noreply) ? "didn't reply" : "refused it"}.`;
+}
+function renderBleed(st) {
+  const conn = $("#bl-conn");
+  conn.textContent = st.running ? "Disconnect" : "Connect";
+  conn.className = "btn " + (st.running ? "" : "primary");
+  setLamp($("#bl-lamp"), st.running ? benchLamp(st) : ["", "Not connected"], "sm");
+  const s = st.ready ? st.status || {} : null;
+  $("#bl-read").textContent = s ? (s.still ? "All four wheels read still." : s.speeds ? "A wheel isn't reading still: the bleeds won't run." : "No wheel speed reading.")
+    : benchTitle(st, "ABS unit") || "Connect first. The ABS unit can take a minute or more to wake.";
+  const can = st.ready && !st.busy;
+  if (st.busy === "power_bleed") {
+    bench.powerAt = bench.powerAt || Date.now();
+    const left = Math.max(0, 10 - Math.floor((Date.now() - bench.powerAt) / 1000));
+    $("#bl-power-note").textContent = `Pump running, ${left} s left. Close the nipple when it stops.`;
+    $("#bl-power").innerHTML = '<button type="button" class="btn danger solid" data-bl="power_stop">Stop</button>';
+  } else {
+    bench.powerAt = null;
+    $("#bl-power-note").textContent = "Runs the pump for up to 10 seconds. Stop ends it sooner.";
+    $("#bl-power").innerHTML = `<button type="button" class="btn primary" data-bl="power_bleed"${can ? "" : " disabled"}>Power bleed</button>`;
+  }
+  $("#bl-mod-note").textContent = st.busy === "modulator_bleed" ? `Step ${st.step || 1} of 4…`
+    : "Four valve steps, 2.3 seconds apart, about 7 seconds.";
+  $("#bl-mod").innerHTML = `<button type="button" class="btn primary" data-bl="modulator_bleed"${can ? "" : " disabled"}>Modulator bleed</button>`;
+  const note = $("#bl-note");
+  const lines = (st.results || []).slice(-4).reverse().map((r) => `<p>${clock(r.t || 0)} ${esc(bleedLine(r))}</p>`).join("");
+  note.classList.toggle("warn", !!st.error);
+  note.innerHTML = st.error
+    ? `<p class="lead">${esc(st.error)}</p><p>Turn the key off and on, wait a moment, and connect again.</p>`
+    : lines || '<p class="fine">The power bleed and modulator bleed are the factory tool\'s commands, captured from a ' +
+      "Discovery 2's Wabco unit, the same family as yours. They haven't been run on this Defender yet: if the unit " +
+      "refuses one, nothing happens. Each only runs with all four wheels reading still.</p>";
+}
+async function benchTick() {
+  if (!bench.key) return;
+  let st;
+  try { st = await api(`/api/bench/${bench.key}`); } catch (e) { return; }
+  (bench.key === "engine" ? renderOutputs : renderBleed)(st);
+}
+async function benchPost(path) {
+  try { (bench.key === "engine" ? renderOutputs : renderBleed)(await api(`/api/bench/${bench.key}/${path}`, "POST")); }
+  catch (e) {
+    const note = $(bench.key === "engine" ? "#ot-note" : "#bl-note");
+    note.classList.add("warn");
+    note.innerHTML = `<p class="lead">${esc(e.message)}</p>`;
+  }
+}
+async function openBench(key) {
+  stopPolling();
+  bench.key = key; bench.picked = null;
+  show(key === "engine" ? "outputs" : "bleed");
+  await benchTick();
+  poll = setInterval(benchTick, 1000);
+}
+$("#ot-conn").addEventListener("click", () => benchPost($("#ot-conn").textContent === "Connect" ? "connect" : "disconnect"));
+$("#bl-conn").addEventListener("click", () => benchPost($("#bl-conn").textContent === "Connect" ? "connect" : "disconnect"));
+$("#outputs").addEventListener("click", (ev) => {
+  const b = ev.target.closest("[data-ot]");
+  if (!b || b.disabled) return;
+  bench.picked = b.dataset.ot;
+  benchPost(`run/${b.dataset.ot}`);
+});
+$("#bleed").addEventListener("click", (ev) => {
+  const b = ev.target.closest("[data-bl]");
+  if (!b || b.disabled) return;
+  benchPost(`run/${b.dataset.bl}`);
+});
+$("#qc-run").addEventListener("click", runQuick);
+$("#quick").addEventListener("click", (ev) => {
+  const b = ev.target.closest("[data-qc]");
+  if (!b) return;
+  ({ faults: openFaults, abs: openAbs, ecu: () => $("#open-ecu").click() })[b.dataset.qc]();
+});
+$("#open-quick").addEventListener("click", openQuick);
+$("#open-outputs").addEventListener("click", () => openBench("engine"));
+$("#open-bleed").addEventListener("click", () => openBench("abs"));
+$("#open-pump").addEventListener("click", () => openAbsJob("pump"));
+
+function quickLamp(eng, chk) {
+  const er = eng && eng.result;
+  if (!er || er.mode !== "read" || !er.vitals) return ["", "Not run"];
+  if (eng.running || (chk && chk.running)) return ["check busy", "Running"];
+  const rank = (c) => ({ fail: 3, check: 2, pass: 1 }[c] || 0);
+  const worst = [engineLamp(eng), absLamp(chk), batteryVerdict(er.vitals)].reduce((a, b) => (rank(b[0]) > rank(a[0]) ? b : a));
+  return worst[0] === "pass" ? ["pass", "All good"] : [worst[0], worst[0] === "fail" ? "Faults" : "Check"];
+}
 
 /* ---- wiring ---- */
 $("#gauges-nav").addEventListener("click", openGauges);

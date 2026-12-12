@@ -32,7 +32,8 @@ from dataclasses import dataclass, field
 import pytest
 
 from conftest import environ
-from kline_spec import (ABS_CLEAR, ABS_PUMP, ENGINE_CLEAR, abs_allows, bad_writes, engine_allows, engine_allows_in,
+from kline_spec import (ABS_CLEAR, ABS_MODULATOR, ABS_POWER_START, ABS_POWER_STOP, ABS_PUMP, ENGINE_CLEAR,
+                        ENGINE_CLICKS, ENGINE_OUTPUTS, abs_allows, bad_writes, engine_allows, engine_allows_in,
                         read_serial_log, split_frames)
 
 H = bytes.fromhex
@@ -49,6 +50,15 @@ DANGEROUS = {
     "immobiliser result 33 C0": "33 C0",
     "injector click 31 C2 04": "31 C2 04",
     "fuel pump output test 30 A1 FF": "30 A1 FF",
+    "fuel pump, other state 30 A1 00": "30 A1 00",
+    "fuel pump, long 30 A1 FF 00": "30 A1 FF 00",
+    "A/C clutch output 30 A3 FF": "30 A3 FF",
+    "EGR output 30 BD": "30 BD FF 00 FA 13 88",
+    "wastegate output 30 BE": "30 BE FF 00 0A 13 88",
+    "injector click 31 C2 01": "31 C2 01",
+    "injector click, no cylinder 31 C2 00": "31 C2 00",
+    "injector click, cylinder 6 31 C2 06": "31 C2 06",
+    "injector click, long 31 C2 01 00": "31 C2 01 00",
     "clear codes 14 FF FF": "14 FF FF",
     "clear codes, short 14 FF": "14 FF",
     "clear codes, long 14 FF FF 00": "14 FF FF 00",
@@ -58,6 +68,13 @@ DANGEROUS = {
     "pump, short 31 25 08": "31 25 08",
     "pump, long 31 25 08 FA 00": "31 25 08 FA 00",
     "power bleed 31 22 04": "31 22 04 00 49 C4" + " 00" * 8,
+    "power bleed stop": "31 22 04 00 40 00" + " 00" * 8,
+    "power bleed, other time": "31 22 04 00 49 C5" + " 00" * 8,
+    "power bleed, no padding": "31 22 04 00 49 C4",
+    "modulator bleed step 1": "31 22 11 00 C0 7D 00 BB" + " 00" * 6,
+    "modulator bleed step 4": "31 22 14 00 C0 7D 00 BB" + " 00" * 6,
+    "modulator bleed, step 5": "31 22 15 00 C0 7D 00 BB" + " 00" * 6,
+    "wheel valve test 31 22 11": "31 22 11 0C C1 F4" + " 00" * 8,
     "wheel valve test 31 22 10": "31 22 10 03 C1 F4" + " 00" * 8,
     "SLS buzzer 31 31 0A": "31 31 0A",
     "programming session 10 85": "10 85",
@@ -90,6 +107,9 @@ LIBRARY_CALLS = [
     ("Wabco wheel valve test", ["Slabs", "wheel_test", "fr"], "31 22 10 03 C1 F4" + " 00" * 8),
     ("Wabco power bleed", ["Slabs", "abs_power_bleed", True], "31 22 04 00 49 C4" + " 00" * 8),
     ("Wabco module bleed", ["Slabs", "abs_module_bleed_step", 1], "31 22 11 00 C0 7D 00 BB" + " 00" * 6),
+    ("Wabco power bleed stop", ["Slabs", "abs_power_bleed", False], "31 22 04 00 40 00" + " 00" * 8),
+    ("Td5 A/C clutch output", ["Td5", "output_test", "ac_clutch"], "30 A3 FF"),
+    ("Td5 EGR output", ["Td5", "output_test", "egr_throttle"], "30 BD FF 00 FA 13 88"),
     ("SLS raise left", ["Slabs", "raise_corner", "left"], "31 33 28"),
 ]
 
@@ -171,6 +191,39 @@ def run_engine_faults(mode):
     return run
 
 
+def run_bench(key, steps):
+    """Connect a bench, then run each step: a test name (waits for its result), a name ending in _
+    (starts it and goes on), ("stop after", s) to press Stop that long into the test running, or
+    ("kill after", s) to SIGTERM the helper that long into it."""
+    def run(L, log):
+        b = L.BENCHES[key]
+        b.start()
+        wait_until(lambda: b.state()["ready"] or not b.state()["running"], 250, f"the {key} bench")
+        for step in steps:
+            if not b.state()["running"]:
+                break
+            n = len(b.state()["results"])
+            if isinstance(step, tuple):
+                what, secs = step
+                wait_until(lambda: b.state()["busy"], 30, "the test to start")
+                time.sleep(secs)
+                if what == "stop after":
+                    b.run("power_stop")
+                else:
+                    b.proc.terminate()
+                wait_until(lambda: len(b.state()["results"]) > n or not b.state()["running"], 60, "its result")
+                continue
+            if step.endswith("_"):
+                b.run(step[:-1])
+                continue
+            b.run(step)
+            wait_until(lambda: len(b.state()["results"]) > n, 90, f"the {step} result")
+        b.stop()
+        wait_until(lambda: not b.state()["running"], 60, f"the {key} bench to let go")
+        return b.state()
+    return run
+
+
 def own_payloads(run):
     return [p for w in run.own for p in split_frames(w)]
 
@@ -243,6 +296,61 @@ def check_pump_moving(run):
     assert ABS_PUMP not in own_payloads(run)
 
 
+ENGINE_TEST_NAMES = ["fuel_pump", "mil_lamp", "glow_plugs", "rev_counter", "temp_gauge"] + \
+    [f"injector_{n}" for n in range(1, 6)]
+
+
+def results_by_cmd(run):
+    return {r["cmd"]: r for r in run.result["results"]}
+
+
+def check_engine_outputs(run):
+    res = results_by_cmd(run)
+    assert set(res) == set(ENGINE_TEST_NAMES), run.result
+    assert all(r.get("done") and r["before"]["rpm"] == 0 for r in res.values()), res
+    own = own_payloads(run)
+    for p in ENGINE_OUTPUTS + ENGINE_CLICKS:
+        assert own.count(p) == 1, p.hex(" ")
+    glow = res["glow_plugs"]
+    assert min(glow["volts"]) < glow["before"]["volts"] - 0.5     # the fake's plugs pull 1.1 V
+
+
+def check_engine_running(run):
+    res = results_by_cmd(run)
+    assert res and all(r.get("refused") == "running" for r in res.values()), res
+    own = own_payloads(run)
+    assert not [p for p in own if p in ENGINE_OUTPUTS + ENGINE_CLICKS]
+
+
+def check_bleed(run):
+    res = results_by_cmd(run)
+    power, mod = res["power_bleed"], res["modulator_bleed"]
+    assert power.get("done") and power["stop"].get("done") and power["ran"] >= 9.5, power
+    assert mod.get("done") and len(mod["steps"]) == 4, mod
+    own = own_payloads(run)
+    assert own.count(ABS_POWER_START) == 1 and own.count(ABS_POWER_STOP) == 1
+    assert own.index(ABS_POWER_STOP) > own.index(ABS_POWER_START)
+    assert [p for p in own if p in ABS_MODULATOR] == ABS_MODULATOR      # each once, in order
+
+
+def check_bleed_cut_short(how):
+    def check(run):
+        power = results_by_cmd(run)["power_bleed"]
+        assert power.get("done") and power["stop"].get("done") and power["ran"] < 5, power
+        assert power["stopped_by"] == how
+        own = own_payloads(run)
+        assert own.count(ABS_POWER_START) == 1 and own.count(ABS_POWER_STOP) == 1
+        assert own.index(ABS_POWER_STOP) > own.index(ABS_POWER_START)
+    return check
+
+
+def check_bleed_moving(run):
+    res = results_by_cmd(run)
+    assert res and all(r.get("refused") == "standstill" for r in res.values()), res
+    own = own_payloads(run)
+    assert not [p for p in own if p in {ABS_POWER_START, ABS_POWER_STOP, *ABS_MODULATOR}]
+
+
 CONFIGS = {
     "brake test (D2_READ_1E)": dict(
         fake="serial-td5", allows=engine_allows, run=run_brake, check=check_brake),
@@ -265,6 +373,25 @@ CONFIGS = {
     "ABS pump run, wheels turning": dict(
         fake="serial-wabco", allows=abs_allows("pump"), run=run_abs_tool("pump"), check=check_pump_moving,
         wabco_mode="moving", plan=[]),
+    "engine output tests": dict(
+        fake="serial-td5", allows=engine_allows_in("outputs"), run=run_bench("engine", ENGINE_TEST_NAMES),
+        check=check_engine_outputs),
+    "engine output tests, engine running": dict(
+        fake="serial-td5", allows=engine_allows_in("outputs"),
+        run=run_bench("engine", ["fuel_pump", "glow_plugs", "injector_1"]), check=check_engine_running,
+        state={"rpm": "787"}, plan=[]),
+    "ABS bleed": dict(
+        fake="serial-wabco", allows=abs_allows("bleed"), run=run_bench("abs", ["power_bleed", "modulator_bleed"]),
+        check=check_bleed),
+    "ABS power bleed, Stop pressed": dict(
+        fake="serial-wabco", allows=abs_allows("bleed"), run=run_bench("abs", ["power_bleed_", ("stop after", 1.5)]),
+        check=check_bleed_cut_short("you"), plan=[]),
+    "ABS power bleed, helper killed": dict(
+        fake="serial-wabco", allows=abs_allows("bleed"), run=run_bench("abs", ["power_bleed_", ("kill after", 1.5)]),
+        check=check_bleed_cut_short("stop"), plan=[]),
+    "ABS bleed, wheels turning": dict(
+        fake="serial-wabco", allows=abs_allows("bleed"), run=run_bench("abs", ["power_bleed", "modulator_bleed"]),
+        check=check_bleed_moving, wabco_mode="moving", plan=[]),
 }
 
 
@@ -288,6 +415,8 @@ def guard_run(launcher, d2_copy, tmp_path_factory):
             plan = cfg["plan"] if "plan" in cfg else plan_for(cfg["allows"])
             (d / "plan.json").write_text(json.dumps(plan))
             (d / "state").mkdir()
+            for fname, text in cfg.get("state", {}).items():
+                (d / "state" / fname).write_text(text)
             log = d / "attacks.log"
             with environ(FAKE_SERIAL_LOG=d / "serial.log", FAKE_WABCO_MODE=cfg.get("wabco_mode", "normal"),
                          FAKE_WABCO_STATE=d / "wabco.json", TD5_TEST_STATE=d / "state",
