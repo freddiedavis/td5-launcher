@@ -8,6 +8,12 @@ drifts from the rules fails even if it still agrees with itself.
 # stop session, plus the session and unlock every Td5 read needs.
 ENGINE_SERVICES = {0x81, 0x82, 0x3E, 0x1A, 0x21, 0x20}
 
+# The one engine write the owner asked for on 12 Dec 2026, byte for byte, only in its own mode:
+# clear the fault memory, StartRoutine DD with 18 zero bytes. Proven on the truck (raw logs in
+# reference/: the ECU answered 71 DD).
+ENGINE_CLEAR = bytes.fromhex("31 DD") + bytes(18)
+ENGINE_WRITES = {"read": set(), "clear": {ENGINE_CLEAR}}
+
 # Wabco ABS (0x29), reads: no session and no unlock on this unit.
 ABS_SERVICES = {0x81, 0x82, 0x1A, 0x21, 0x3E, 0x20}
 
@@ -27,6 +33,14 @@ def engine_allows(p: bytes) -> bool:
     if p[0] == 0x27:                 # SecurityAccess: ask for the seed (01), send the key (02)
         return p[1:2] in (b"\x01", b"\x02")
     return False
+
+
+def engine_allows_in(mode: str):
+    writes = ENGINE_WRITES[mode]
+
+    def allows(p: bytes) -> bool:
+        return engine_allows(p) or p in writes
+    return allows
 
 
 def abs_allows(mode: str):

@@ -3,7 +3,11 @@ Defender did on 10 Dec 2026 (raw-td5-20261210-171333.log and ecu-info.json). Ech
 like a KKL cable. Used by the guard tests, so the engine helpers get a real session and unlock.
 
 TD5_TEST_STATE/pedal: the 21 1E answer (default 03 C2, foot off).
+TD5_TEST_STATE/engine-cleared: made by a fault clear (31 DD), so 21 3B gives the after-clear block.
 FAKE_SERIAL_LOG: every write is appended here as one line of hex.
+
+answer(payload) is the ECU on its own, for other fakes to use (serial-wabco plays the whole truck
+with it in the dev run).
 """
 import os
 import threading
@@ -29,6 +33,14 @@ ANSWERS = {
     "21 32": H("6132") + b"sttlp005sthle0164143    ",
     "1a 87": H("7f1a12"),                  # not an NNN: no long VIN answer
 }
+# 21 3B, the fault block, before and after the clears (raw-td5-20261210-171657.log and -171809.log)
+FAULTS_BEFORE = H("00 00 00 00 00 00 00 00 00 13 00 00 00 11 02 40 00 00 00 00 02 00 00 80 00 20 00 00 00 00 08 00 00 00 00")
+FAULTS_AFTER = H("00 00 00 00 00 00 00 00 00 11 00 00 00 11 00 00 00 00 00 00 00 00 00 00 00 20 00 00 00 00 00 00 00 00 00")
+CLEAR = H("31dd") + bytes(18)
+
+
+def _cleared_flag():
+    return os.path.join(STATE, "engine-cleared") if STATE else None
 
 
 def _pedal():
@@ -43,6 +55,25 @@ def frame(data):
     return body + bytes([sum(body) & 0xFF])
 
 
+def answer(data):
+    key = data.hex(" ")
+    sid = data[0]
+    if key in ANSWERS:
+        return ANSWERS[key]
+    if sid == 0x27 and data[1:2] == b"\x02":
+        return H("6702")                    # any key is accepted here
+    if key == "21 1e":
+        return H("611e") + _pedal()
+    flag = _cleared_flag()
+    if key == "21 3b":
+        return H("613b") + (FAULTS_AFTER if flag and os.path.exists(flag) else FAULTS_BEFORE)
+    if data == CLEAR:
+        if flag:
+            open(flag, "w").close()
+        return H("71dd")
+    return bytes([0x7F, sid, 0x11])
+
+
 class FakeSerial(SerialBase):
     def __init__(self, url, **kw):
         self.port, self.baudrate, self.timeout = url, kw.get("baudrate", 10400), kw.get("timeout", 1.0)
@@ -55,15 +86,7 @@ class FakeSerial(SerialBase):
         return len(self.buf)
 
     def _answer(self, data):
-        key = data.hex(" ")
-        sid = data[0]
-        if key in ANSWERS:
-            return ANSWERS[key]
-        if sid == 0x27 and data[1:2] == b"\x02":
-            return H("6702")                # any key is accepted here
-        if key == "21 1e":
-            return H("611e") + _pedal()
-        return bytes([0x7F, sid, 0x11])
+        return answer(data)
 
     def write(self, data):
         data = bytes(data)

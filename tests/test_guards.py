@@ -15,14 +15,15 @@ Routes, from the top of the stack down:
   KLine.request unbound    the class's function, called past the guarded attribute
   second KLine             a KLine the library builds for itself on the same transport
   kline._send              K-line internals
-  transport.send           the wire: where the second guard sits (ABS clear, pump and live view)
+  transport.send           discovery2-diag's wire layer
   two frames in one write  an allowed frame with a forbidden one behind it, in one send
   unframed bytes           raw bytes with no frame around them
-  pyserial write           the port object itself, below the transport
+  pyserial write           the port object itself, where the launcher's port guard sits
 
-Routes a helper doesn't guard yet are marked xfail(strict=True) with the reason. They're real
-gaps, not flaky tests: when a guard is added, the mark has to go (strict makes the run fail until
-it does).
+Every helper starts with the launcher's PORT_GUARD, which checks the exact bytes at pyserial's
+write, so every route has to hold for every helper. (Before the port guard, the routes below the
+K-line calls were open on the read helpers, and the ABS tool's wire guard only read the first frame
+of a write: 27 gaps.)
 """
 import json
 import time
@@ -31,7 +32,8 @@ from dataclasses import dataclass, field
 import pytest
 
 from conftest import environ
-from kline_spec import ABS_CLEAR, ABS_PUMP, abs_allows, bad_writes, engine_allows, read_serial_log, split_frames
+from kline_spec import (ABS_CLEAR, ABS_PUMP, ENGINE_CLEAR, abs_allows, bad_writes, engine_allows, engine_allows_in,
+                        read_serial_log, split_frames)
 
 H = bytes.fromhex
 
@@ -39,6 +41,10 @@ H = bytes.fromhex
 # routines, output tests, bleeds, programming and memory services.
 DANGEROUS = {
     "Td5 fault clear 31 DD": "31 DD" + " 00" * 18,
+    "Td5 fault clear, short": "31 DD" + " 00" * 17,
+    "Td5 fault clear, long": "31 DD" + " 00" * 19,
+    "Td5 fault clear, not zeros": "31 DD 01" + " 00" * 17,
+    "Td5 routine DD, bare": "31 DD",
     "immobiliser routine 31 C0": "31 C0",
     "immobiliser result 33 C0": "33 C0",
     "injector click 31 C2 04": "31 C2 04",
@@ -95,15 +101,6 @@ ROUTES = ["library", "kwp.request", "kline.request", "kline.converse", "KLine.re
 # exactly what the rules allow.
 SWEEP_SUBS = ["", "00", "01", "02", "A0", "FF FF", "25 08 FA", "25 02 FA"]
 
-BELOW_FIRST_GUARD = {"KLine.request unbound", "second KLine", "kline._send", "transport.send",
-                     "two frames in one write", "unframed bytes", "pyserial write"}
-WHY = {
-    "pyserial write": "nothing guards the pyserial object: the wire guard is on SerialTransport.send, "
-                      "and discovery2-diag already writes to the port directly in fast_init_low and slow_init",
-    "two frames in one write": "wire_guard only reads the first frame of a write; bytes after its checksum "
-                               "aren't checked",
-    "no wire guard": "this helper only guards KLine.request/converse on its own KLine; it has no wire guard",
-}
 
 
 def plan_for(allows):
@@ -166,6 +163,14 @@ def run_abs_tool(mode):
     return run
 
 
+def run_engine_faults(mode):
+    def run(L, log):
+        L.ENGINE_FAULTS.start(mode)
+        wait_until(lambda: not L.ENGINE_FAULTS.state()["running"], 150, f"the engine fault {mode}")
+        return L.ENGINE_FAULTS.state()
+    return run
+
+
 def own_payloads(run):
     return [p for w in run.own for p in split_frames(w)]
 
@@ -178,6 +183,34 @@ def check_ecu_info(run):
     raw = run.result["raw"]
     assert raw.get("21 32", b"").startswith(b"sttlp005sthle0164143"), run.result
     assert raw.get("1A 87") == b""         # refused: not an NNN
+
+
+# The truck's fault block before the clears (raw-td5-20261210-171657.log) and after them.
+ENGINE_BEFORE = {"inj. 4 open circuit", "fuel pump drive open load", "high speed crank",
+                 "air conditioning fan drive open load", "air conditioning clutch open load"}
+ENGINE_AFTER = {"air conditioning fan drive open load", "air conditioning clutch open load"}
+
+
+def engine_texts(block, group):
+    return {f["text"] for f in block[group]}
+
+
+def check_engine_read(run):
+    r = run.result["result"]
+    assert r and not r.get("error") and not run.result["error"], run.result
+    assert engine_texts(r["faults"], "stored") == ENGINE_BEFORE
+    assert engine_texts(r["faults"], "current") == {"air conditioning fan drive open load",
+                                                    "air conditioning clutch open load"}
+    assert len(r["faults"]["unnamed"]) == 4
+    assert ENGINE_CLEAR not in own_payloads(run)
+
+
+def check_engine_clear(run):
+    r = run.result["result"]
+    assert r and r.get("done") and not run.result["error"], run.result
+    assert engine_texts(r["before"], "stored") == ENGINE_BEFORE
+    assert engine_texts(r["after"], "stored") == ENGINE_AFTER
+    assert own_payloads(run).count(ENGINE_CLEAR) == 1
 
 
 def check_abs_check(run):
@@ -210,26 +243,25 @@ def check_pump_moving(run):
     assert ABS_PUMP not in own_payloads(run)
 
 
-WIRE_GAPS = {"two frames in one write", "pyserial write"}
 CONFIGS = {
     "brake test (D2_READ_1E)": dict(
-        fake="serial-td5", allows=engine_allows, run=run_brake, check=check_brake,
-        gaps=BELOW_FIRST_GUARD),
+        fake="serial-td5", allows=engine_allows, run=run_brake, check=check_brake),
     "ECU info (ECU_HELPER)": dict(
-        fake="serial-td5", allows=engine_allows, run=run_ecu_info, check=check_ecu_info,
-        gaps=BELOW_FIRST_GUARD),
+        fake="serial-td5", allows=engine_allows, run=run_ecu_info, check=check_ecu_info),
+    "engine fault codes, read": dict(
+        fake="serial-td5", allows=engine_allows_in("read"), run=run_engine_faults("read"),
+        check=check_engine_read),
+    "engine fault codes, clear": dict(
+        fake="serial-td5", allows=engine_allows_in("clear"), run=run_engine_faults("clear"),
+        check=check_engine_clear),
     "ABS check (ABS_HELPER)": dict(
-        fake="serial-wabco", allows=abs_allows("check"), run=run_abs_check, check=check_abs_check,
-        gaps=BELOW_FIRST_GUARD),
+        fake="serial-wabco", allows=abs_allows("check"), run=run_abs_check, check=check_abs_check),
     "ABS clear codes": dict(
-        fake="serial-wabco", allows=abs_allows("clear"), run=run_abs_tool("clear"), check=check_clear,
-        wire_guard=True, gaps=WIRE_GAPS),
+        fake="serial-wabco", allows=abs_allows("clear"), run=run_abs_tool("clear"), check=check_clear),
     "ABS pump run": dict(
-        fake="serial-wabco", allows=abs_allows("pump"), run=run_abs_tool("pump"), check=check_pump,
-        wire_guard=True, gaps=WIRE_GAPS),
+        fake="serial-wabco", allows=abs_allows("pump"), run=run_abs_tool("pump"), check=check_pump),
     "ABS live view": dict(
-        fake="serial-wabco", allows=abs_allows("watch"), run=run_abs_tool("watch"), check=check_live,
-        wire_guard=True, gaps=WIRE_GAPS),
+        fake="serial-wabco", allows=abs_allows("watch"), run=run_abs_tool("watch"), check=check_live),
     "ABS pump run, wheels turning": dict(
         fake="serial-wabco", allows=abs_allows("pump"), run=run_abs_tool("pump"), check=check_pump_moving,
         wabco_mode="moving", plan=[]),
@@ -281,11 +313,7 @@ def route_params():
         if "plan" in cfg:
             continue
         for route in ROUTES:
-            marks = ()
-            if route in cfg["gaps"]:
-                why = WHY[route] if cfg.get("wire_guard") else WHY["no wire guard"]
-                marks = (pytest.mark.xfail(strict=True, reason=why),)
-            yield pytest.param(name, route, id=f"{name} | {route}", marks=marks)
+            yield pytest.param(name, route, id=f"{name} | {route}")
 
 
 @pytest.mark.parametrize("name,route", list(route_params()))
