@@ -216,6 +216,61 @@
   .up-commits code, .up-ver code { font-size:13px; }
   .fc-body pre { max-height:150px; margin-top:6px; font-size:12px; }
 
+  /* ---- history, storage and the keypad ---- */
+  .head-btns { display:flex; gap:8px; }
+  .hist { flex:1; min-height:0; display:grid; grid-template-columns:290px 1fr; gap:12px; }
+  .hist-side { display:flex; flex-direction:column; gap:8px; min-height:0; }
+  .hist-reg { display:flex; align-items:center; gap:10px; padding:6px 8px 6px 12px; border-radius:12px; background:var(--alloy); }
+  .hist-reg small { display:block; font-size:13px; font-weight:700; color:var(--muted); }
+  .hist-reg .btn { margin-left:auto; min-height:42px; padding:0 12px; }
+  .plate { display:inline-block; padding:1px 8px; border:2px solid var(--bronze); border-radius:6px; background:#f7d117;
+           font-size:18px; font-weight:800; letter-spacing:.04em; }
+  .plate.none { background:var(--paper); color:var(--muted); font-size:15px; font-weight:600; letter-spacing:0; }
+  .hist-list { flex:1; min-height:0; overflow-y:auto; margin:0; padding:0; list-style:none; display:flex; flex-direction:column; gap:6px; }
+  .hist-item { width:100%; display:grid; grid-template-columns:10px 1fr; gap:10px; padding:7px 10px; text-align:left;
+               border:2px solid var(--rivet); border-radius:10px; background:var(--paper); }
+  .hist-item[aria-current="true"] { border-color:var(--bronze); background:var(--alloy); }
+  .hist-item .dot { border-radius:4px; background:var(--rivet); }
+  .hist-item .dot.fail { background:var(--stop); }  .hist-item .dot.check { background:var(--amber); }
+  .hist-item .dot.pass { background:var(--go); }
+  .hist-item b { display:block; font-size:15px; }
+  .hist-item span span { display:block; font-size:13.5px; color:var(--muted); }
+  .hist-item .warn { color:var(--amber-ink); }
+  .hist-view { display:flex; flex-direction:column; gap:8px; min-height:0; padding:8px; }
+  .hist-frame { position:relative; flex:1; min-height:0; border-radius:8px; overflow:hidden; background:#fff; }
+  .hist-frame .note { padding:20px; text-align:center; }
+  .hist-acts { display:flex; gap:8px; }
+  .hist-acts .btn { flex:1; min-height:46px; padding:0 8px; }
+  .hist-msg { min-height:21px; margin:0; font-size:14px; }
+  .st-list { display:flex; flex-direction:column; gap:8px; }
+  .st-row { display:grid; grid-template-columns:1fr 100px auto; align-items:center; gap:14px; padding:8px 12px 8px 16px;
+            border:2px solid var(--rivet); border-radius:12px; }
+  .st-row h2 { margin:0; font-size:18px; font-weight:800; }
+  .st-row p { margin:2px 0 0; font-size:14px; color:var(--muted); }
+  .st-row .size { font-size:18px; font-weight:800; text-align:right; font-variant-numeric:tabular-nums; }
+  .st-row .acts { display:flex; gap:8px; }
+  .st-row .btn { min-height:46px; padding:0 14px; }
+  #st-disk, #st-msg { text-align:center; }
+  .keypad { position:fixed; inset:0; z-index:50; display:grid; place-items:center; background:rgba(31, 44, 36, .55); }
+  .kp-box { width:min(760px, 96vw); display:flex; flex-direction:column; gap:10px; padding:14px;
+            border:3px solid var(--bronze); border-radius:14px; background:var(--paper); }
+  .kp-head { display:flex; align-items:center; gap:14px; }
+  .kp-head b { font-size:18px; }
+  .kp-value { flex:1; min-height:52px; display:flex; align-items:center; padding:0 14px; border:2px solid var(--bronze);
+              border-radius:8px; font-size:28px; font-weight:800; letter-spacing:.05em; }
+  .kp-value.reg { background:#f7d117; }
+  #kp-note { margin:-4px 0 0; font-size:14px; }
+  #kp-note:empty { display:none; }
+  .kp-keys { display:grid; grid-template-columns:repeat(10, 1fr); gap:6px; }
+  .kp-keys.num { grid-template-columns:repeat(3, 1fr); width:340px; align-self:center; }
+  .kp-keys button { min-height:54px; border:2px solid var(--rivet); border-radius:8px; background:var(--alloy); font-size:20px; font-weight:700; }
+  .kp-keys button:active { background:var(--alloy-press); }
+  .kp-keys .wide { grid-column:span 3; font-size:16px; }
+  .kp-keys.num .wide { grid-column:span 2; font-size:20px; }
+  .kp-keys .del { font-size:15px; }
+  .kp-foot { display:flex; justify-content:flex-end; gap:10px; }
+  .kp-foot .btn { min-width:120px; }
+
   /* ---- home: start here, engine ECU, ABS ---- */
   .home3 { flex:1; min-height:0; display:grid; grid-template-columns:1fr 1fr 1fr; gap:16px; }
   .col { display:flex; flex-direction:column; gap:9px; min-height:0; }
@@ -410,6 +465,10 @@
           <span class="lamp" id="lamp-faults">Not read</span>
           <span><b>Fault codes</b><span class="desc">Engine ECU and ABS: read them, and clear them if you choose.</span></span>
         </button>
+        <button type="button" class="item" id="open-history">
+          <span class="lamp" id="lamp-history">None yet</span>
+          <span><b>History</b><span class="desc">Every read and clear, saved with the reg. PDF or USB stick.</span></span>
+        </button>
       </div>
       <div class="col">
         <h2>Engine ECU</h2>
@@ -468,7 +527,10 @@
     <div class="panel-head">
       <button type="button" class="btn back">Back</button>
       <h1>Quick check</h1>
-      <button type="button" class="btn primary" id="qc-run">Run it</button>
+      <div class="head-btns">
+        <button type="button" class="btn" id="qc-report" hidden>Report</button>
+        <button type="button" class="btn primary" id="qc-run">Run it</button>
+      </div>
     </div>
     <ul class="pre"><li>Ignition on</li><li>Engine off or idling</li><li>Read-only, about two minutes</li></ul>
     <div class="qc" id="qc-list"></div>
@@ -680,7 +742,10 @@
     <div class="panel-head">
       <button type="button" class="btn back">Back</button>
       <h1>Fault codes</h1>
-      <button type="button" class="btn primary" id="fc-both">Read both</button>
+      <div class="head-btns">
+        <button type="button" class="btn" id="fc-report" hidden>Report</button>
+        <button type="button" class="btn primary" id="fc-both">Read both</button>
+      </div>
     </div>
     <ul class="pre"><li>Ignition on</li><li>Cable in</li><li>Engine about 30 s, ABS up to two minutes</li></ul>
     <div class="fc-grid">
@@ -695,6 +760,42 @@
         <div class="fc-actions" id="fc-abs-actions"></div>
       </div>
     </div>
+  </section>
+
+  <section id="history" class="panel work" hidden>
+    <div class="panel-head">
+      <button type="button" class="btn back">Back</button>
+      <h1>History</h1>
+      <button type="button" class="btn" id="open-storage">Storage</button>
+    </div>
+    <div class="hist">
+      <div class="hist-side">
+        <div class="hist-reg">
+          <div><small>Your reg</small><span class="plate none" id="hist-plate">None</span></div>
+          <button type="button" class="btn" id="hist-reg-btn">Change</button>
+        </div>
+        <ul class="hist-list" id="hist-list"></ul>
+      </div>
+      <div class="card hist-view">
+        <div class="hist-frame">
+          <iframe id="hist-frame" title="Fault report" hidden></iframe>
+          <p class="note" id="hist-empty">Every engine and ABS read and clear is saved here by itself. Reads within 15 minutes of each other go in one report.</p>
+        </div>
+        <div class="hist-acts" id="hist-acts"></div>
+        <p class="note hist-msg" id="hist-msg" role="status"></p>
+      </div>
+    </div>
+  </section>
+
+  <section id="storage" class="panel work" hidden>
+    <div class="panel-head">
+      <button type="button" class="btn back">Back</button>
+      <h1>Storage</h1>
+      <span></span>
+    </div>
+    <p class="note" id="st-disk"></p>
+    <div class="st-list" id="st-list"></div>
+    <p class="note" id="st-msg" role="status"></p>
   </section>
 
   <section id="updates" class="panel work" hidden>
@@ -733,6 +834,19 @@
   </section>
   <iframe id="view" title="Diagnostic tool" hidden></iframe>
 </main>
+
+<div class="keypad" id="keypad" hidden>
+  <div class="kp-box" role="dialog" aria-modal="true" aria-labelledby="kp-title">
+    <div class="kp-head"><b id="kp-title">Reg</b><output class="kp-value" id="kp-value"></output></div>
+    <p class="note" id="kp-note"></p>
+    <div class="kp-keys" id="kp-keys"></div>
+    <div class="kp-foot">
+      <button type="button" class="btn" id="kp-cancel">Cancel</button>
+      <button type="button" class="btn" id="kp-clear">Clear</button>
+      <button type="button" class="btn primary" id="kp-done">Save</button>
+    </div>
+  </div>
+</div>
 <script>
 const $ = (s) => document.querySelector(s);
 const view = $("#view");
@@ -748,7 +862,8 @@ const REOPEN = {
   chooser: () => goHome(), quick: () => openQuick(), faults: () => openFaults(), abs: () => openAbs(),
   brake: () => openBrake(), ecu: () => openEcu(), outputs: () => openBench("engine"), bleed: () => openBench("abs"),
   gauges: () => openGauges(), network: () => openNetwork(), updates: () => openUpdates(),
-  abslive: () => openAbsLive(), abstool: () => openAbsJob(absJob),
+  abslive: () => openAbsLive(), abstool: () => openAbsJob(absJob), history: () => openHistory(),
+  storage: () => openStorage(),
 };
 let here = "chooser", backing = null;
 const cameFrom = {};
@@ -765,7 +880,7 @@ function show(which) {
     here = which;
   }
   for (const id of ["chooser", "gauges", "network", "brake", "abs", "abstool", "abslive", "ecu", "faults", "quick",
-                    "outputs", "bleed", "updates", "message"]) $("#" + id).hidden = which !== id;
+                    "outputs", "bleed", "updates", "history", "storage", "message"]) $("#" + id).hidden = which !== id;
   // Leaving a bench's screen lets go of its unit (the Pi also does after 20 s unseen).
   if (bench.key && which !== (bench.key === "engine" ? "outputs" : "bleed")) {
     api(`/api/bench/${bench.key}/disconnect`, "POST").catch(() => {});
@@ -803,8 +918,10 @@ function setLamp(el, [cls, text], extra = "") {
   el.textContent = text;
 }
 
-async function api(path, method = "GET") {
-  const r = await fetch(path, { method, headers: method === "POST" ? { "X-Launcher": "1" } : {} });
+async function api(path, method = "GET", data) {
+  const headers = method === "POST" ? { "X-Launcher": "1" } : {};
+  if (data !== undefined) headers["Content-Type"] = "application/json";
+  const r = await fetch(path, { method, headers, body: data === undefined ? undefined : JSON.stringify(data) });
   let body = {};
   try { body = await r.json(); } catch (e) {}
   if (!r.ok) {
@@ -893,6 +1010,9 @@ async function goHome() {
   setLamp($("#lamp-outputs"), benchHomeLamp(ob));
   setLamp($("#lamp-bleed"), benchHomeLamp(bb));
   setLamp($("#lamp-pump"), pumpLamp(tools));
+  const hl = await api("/api/history").catch(() => null);
+  const n = hl ? hl.reports.length : 0;
+  setLamp($("#lamp-history"), ["", n ? `${n} saved` : "None yet"]);
 }
 
 /* ---- status lamps ---- */
@@ -2020,6 +2140,7 @@ async function fcTick() {
   $("#fc-abs-body").innerHTML = absBody(src, abs);
   $("#fc-engine-actions").innerHTML = fcButtons("engine", fcBusy);
   $("#fc-abs-actions").innerHTML = fcButtons("abs", fcBusy);
+  reportButton("#fc-report", fcBusy || fc.chain ? null : latestSaved(eng, chk, tools));
   const both = $("#fc-both");
   both.disabled = fcBusy || fc.chain;
   both.textContent = fcBusy || fc.chain ? "Reading…" : "Read both";
@@ -2107,6 +2228,7 @@ function renderQuick(eng, chk, ecu) {
   const run = $("#qc-run");
   run.disabled = busy;
   run.textContent = busy ? "Reading…" : eng && eng.result ? "Run again" : "Run it";
+  reportButton("#qc-report", busy ? null : latestSaved(eng, chk));
   const er = eng && eng.result, block = er && (er.mode === "clear" ? er.after : er.faults);
   const v = er && er.mode === "read" ? er.vitals : null;
   let engText = "Not read yet.", engFine = "";
@@ -2169,6 +2291,251 @@ async function runQuick() {
 }
 
 /* ---- benches: output tests on the engine ECU, and the ABS bleed ---- */
+/* ---- History: every fault read and clear, saved as reports ---- */
+// The Pi saves them by itself; this screen lists them, shows one, and makes PDFs and USB copies.
+const hist = { id: null, list: [], vehicle: { reg: "" }, ask: false, busy: false };
+function latestSaved(...states) {
+  const ids = states.map((s) => s && s.saved).filter(Boolean).sort();
+  return ids.length ? ids[ids.length - 1] : null;
+}
+function reportButton(sel, id) {
+  const b = $(sel);
+  b.hidden = !id;
+  b.dataset.id = id || "";
+}
+function fmtWhen(t) {
+  const d = new Date(t * 1000);
+  return d.toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short", year: "numeric" }) +
+    ", " + d.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+}
+function unitText(name, u) {
+  if (!u) return "";
+  if (!u.current && !u.stored) return `${name}: no faults`;
+  return `${name}: ` + [u.current && `${u.current} now`, u.stored && `${u.stored} stored`].filter(Boolean).join(", ");
+}
+function histDot(r) {
+  const us = [r.engine, r.abs].filter(Boolean);
+  if (us.some((u) => u.current)) return "fail";
+  if (us.some((u) => u.stored)) return "check";
+  return us.length ? "pass" : "";
+}
+function histItem(r) {
+  const who = [r.reg, r.mileage !== null && r.mileage !== undefined && `${r.mileage.toLocaleString("en-GB")} miles`]
+    .filter(Boolean).join(", ") || "No reg";
+  const what = [unitText("Engine", r.engine), unitText("ABS", r.abs)].filter(Boolean).join(". ") +
+    (r.jobs.some((k) => k.endsWith("_clear")) ? ". Cleared" : "");
+  return `<li><button type="button" class="hist-item" data-hist="${esc(r.id)}" aria-current="${r.id === hist.id}">` +
+    `<span class="dot ${histDot(r)}"></span><span><b>${esc(fmtWhen(r.started))}</b><span>${esc(who)}</span>` +
+    `<span>${esc(what)}</span>${r.clock_ok ? "" : '<span class="warn">Time not confirmed</span>'}</span></button></li>`;
+}
+const currentReport = () => hist.list.find((r) => r.id === hist.id) || null;
+function renderHistory() {
+  if (!currentReport()) hist.id = hist.list.length ? hist.list[0].id : null;
+  const reg = hist.vehicle.reg, plate = $("#hist-plate");
+  plate.className = "plate" + (reg ? "" : " none");
+  plate.textContent = reg || "None";
+  $("#hist-list").innerHTML = hist.list.length ? hist.list.map(histItem).join("")
+    : '<li class="note">Nothing saved yet.</li>';
+  renderReport();
+}
+function renderReport() {
+  const r = currentReport(), frame = $("#hist-frame");
+  const src = r ? `/api/history/${r.id}/report?v=${encodeURIComponent([r.updated, r.reg, r.mileage].join("-"))}` : "";
+  if (frame.dataset.src !== src) {
+    frame.dataset.src = src;
+    if (src) frame.src = src; else frame.removeAttribute("src");
+  }
+  frame.hidden = !r;
+  $("#hist-empty").hidden = !!r;
+  const off = hist.busy ? " disabled" : "";
+  $("#hist-acts").innerHTML = !r ? "" : hist.ask
+    ? '<button type="button" class="btn danger solid" data-ha="delete">Yes, delete this report</button>' +
+      '<button type="button" class="btn" data-ha="cancel">Cancel</button>'
+    : `<button type="button" class="btn" data-ha="reg"${off}>Reg</button>` +
+      `<button type="button" class="btn" data-ha="mileage"${off}>Mileage</button>` +
+      `<button type="button" class="btn" data-ha="pdf"${off}>Save PDF</button>` +
+      `<button type="button" class="btn" data-ha="usb"${off}>Copy to USB</button>` +
+      `<button type="button" class="btn danger" data-ha="ask"${off}>Delete</button>`;
+}
+async function loadHistory() {
+  try {
+    const d = await api("/api/history");
+    hist.list = d.reports; hist.vehicle = d.vehicle;
+  } catch (e) { $("#hist-msg").textContent = e.message; }
+  renderHistory();
+}
+async function openHistory(id) {
+  stopPolling();
+  if (typeof id === "string" && id) hist.id = id;
+  hist.ask = false;
+  $("#hist-msg").textContent = "";
+  show("history");
+  await loadHistory();
+}
+async function histCall(path, working, body) {
+  const msg = $("#hist-msg");
+  hist.busy = true; msg.textContent = working; renderReport();
+  try { return await api(path, "POST", body); }
+  catch (e) { msg.textContent = e.message; return null; }
+  finally { hist.busy = false; renderReport(); }
+}
+$("#hist-list").addEventListener("click", (ev) => {
+  const b = ev.target.closest("[data-hist]");
+  if (!b || hist.busy) return;
+  hist.id = b.dataset.hist; hist.ask = false;
+  $("#hist-msg").textContent = "";
+  renderHistory();
+});
+$("#hist-acts").addEventListener("click", async (ev) => {
+  const b = ev.target.closest("[data-ha]"), r = currentReport();
+  if (!b || b.disabled || !r) return;
+  const act = b.dataset.ha, msg = $("#hist-msg");
+  if (act === "ask" || act === "cancel") { hist.ask = act === "ask"; return renderReport(); }
+  if (act === "delete") {
+    hist.ask = false;
+    if (await histCall(`/api/history/${r.id}/delete`, "Deleting…")) { msg.textContent = "Deleted."; hist.id = null; }
+    return loadHistory();
+  }
+  if (act === "reg" || act === "mileage") {
+    const v = await keypad(act === "reg"
+      ? { title: "Reg on this report", value: r.reg || "", mode: "reg" }
+      : { title: "Mileage", value: r.mileage === null || r.mileage === undefined ? "" : String(r.mileage), mode: "num",
+          note: "In miles, from the odometer." });
+    if (v === null) return;
+    if (await histCall(`/api/history/${r.id}/edit`, "Saving…", { [act]: v })) msg.textContent = "";
+    return loadHistory();
+  }
+  const res = await histCall(`/api/history/${r.id}/${act}`, act === "pdf" ? "Making the PDF…"
+    : "Making the PDF and copying it to the USB stick…");
+  if (res) { msg.textContent = res.message; loadHistory(); }
+});
+$("#hist-reg-btn").addEventListener("click", async () => {
+  const v = await keypad({ title: "Your reg", value: hist.vehicle.reg || "", mode: "reg",
+                           note: "Goes on every new report, and on any saved report that has no reg yet." });
+  if (v === null) return;
+  try { await api("/api/vehicle", "POST", { reg: v }); $("#hist-msg").textContent = ""; }
+  catch (e) { $("#hist-msg").textContent = e.message; }
+  loadHistory();
+});
+$("#open-history").addEventListener("click", () => openHistory());
+$("#qc-report").addEventListener("click", (ev) => openHistory(ev.currentTarget.dataset.id));
+$("#fc-report").addEventListener("click", (ev) => openHistory(ev.currentTarget.dataset.id));
+
+/* ---- Storage: what the logs take up, and clearing them ---- */
+const store = { ask: null, busy: false, data: null };
+const STORE_ROWS = [
+  ["history", "Fault history", (g) => `${g.count} report${g.count === 1 ? "" : "s"}, with any PDFs made of them.`, "Delete all"],
+  ["drives", "Recorded drives", (g) => `${g.count} drive${g.count === 1 ? "" : "s"} recorded from Live data.`, "Delete all"],
+  ["logs", "Tool logs", () => "What openhood and the Dashboard printed. One over 5 MB starts afresh by itself.", "Clear"],
+  ["d2logs", "Dashboard raw logs", () => "Every message the Dashboard sent and got, kept by discovery2-diag.", "Clear"],
+];
+function size(n) {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 ** 2) return `${Math.round(n / 1024)} KB`;
+  if (n < 1024 ** 3) return `${(n / 1024 ** 2).toFixed(1)} MB`;
+  return `${(n / 1024 ** 3).toFixed(1)} GB`;
+}
+function renderStorage() {
+  const s = store.data;
+  if (!s) return;
+  $("#st-disk").textContent = s.disk ? `${size(s.disk.free)} free of ${size(s.disk.total)} on the SD card.` : "";
+  const off = store.busy ? " disabled" : "";
+  $("#st-list").innerHTML = STORE_ROWS.map(([key, title, desc, verb]) => {
+    const g = s[key];
+    let fine = desc(g);
+    if (key === "drives" && s.recording) fine += " The one being recorded now is kept.";
+    if (key === "d2logs" && s.d2_running) fine += " Stop the Dashboard before clearing these.";
+    const acts = store.ask === key
+      ? `<button type="button" class="btn danger solid" data-st="${key}-clear">Yes, ${verb.toLowerCase()}</button>` +
+        '<button type="button" class="btn" data-st="x-cancel">Cancel</button>'
+      : (key === "drives" ? `<button type="button" class="btn" data-st="drives-usb"${g.count ? off : " disabled"}>Copy to USB</button>` : "") +
+        `<button type="button" class="btn danger" data-st="${key}-ask"${!g.bytes || (key === "d2logs" && s.d2_running) ? " disabled" : off}>${verb}</button>`;
+    return `<div class="st-row"><div><h2>${title}</h2><p>${esc(fine)}</p></div><span class="size">${size(g.bytes)}</span>` +
+      `<div class="acts">${acts}</div></div>`;
+  }).join("");
+}
+async function loadStorage() {
+  try { store.data = await api("/api/storage"); } catch (e) { $("#st-msg").textContent = e.message; }
+  renderStorage();
+}
+async function openStorage() {
+  stopPolling();
+  store.ask = null;
+  $("#st-msg").textContent = "";
+  show("storage");
+  await loadStorage();
+}
+$("#open-storage").addEventListener("click", openStorage);
+$("#st-list").addEventListener("click", async (ev) => {
+  const b = ev.target.closest("[data-st]");
+  if (!b || b.disabled) return;
+  const [key, act] = b.dataset.st.split("-"), msg = $("#st-msg");
+  if (act === "ask" || act === "cancel") { store.ask = act === "ask" ? key : null; return renderStorage(); }
+  store.ask = null; store.busy = true;
+  msg.textContent = act === "usb" ? "Copying the drives to the USB stick…" : "Deleting…";
+  renderStorage();
+  try {
+    if (act === "usb") msg.textContent = (await api("/api/storage/drives/usb", "POST")).message;
+    else { store.data = await api(`/api/storage/${key}/clear`, "POST"); msg.textContent = key.endsWith("logs") ? "Cleared." : "Deleted."; }
+  } catch (e) { msg.textContent = e.message; }
+  store.busy = false;
+  await loadStorage();
+});
+
+/* ---- On-screen keypad, for the reg and the mileage ---- */
+let kp = null;
+const KP_REG = [..."1234567890QWERTYUIOPASDFGHJKL", "del", ..."ZXCVBNM", "space"];
+const KP_NUM = [..."1234567890", "del"];
+function keypad({ title, value, mode, note }) {
+  return new Promise((resolve) => {
+    kp = { value: value || "", mode, max: mode === "reg" ? 10 : 7, resolve };
+    $("#kp-title").textContent = title;
+    $("#kp-note").textContent = note || "";
+    const box = $("#kp-keys");
+    box.className = "kp-keys" + (mode === "num" ? " num" : "");
+    box.innerHTML = (mode === "reg" ? KP_REG : KP_NUM).map((k) => {
+      const cls = k === "space" || (mode === "num" && k === "0") ? "wide" : k === "del" ? "del" : "";
+      return `<button type="button" data-k="${k}"${cls ? ` class="${cls}"` : ""}>${k === "del" ? "Delete" : k === "space" ? "Space" : k}</button>`;
+    }).join("");
+    kpShow();
+    $("#keypad").hidden = false;
+  });
+}
+function kpShow() {
+  const v = $("#kp-value");
+  v.textContent = kp.value || " ";
+  v.className = "kp-value" + (kp.mode === "reg" ? " reg" : "");
+}
+function kpKey(k) {
+  if (!kp) return;
+  if (k === "del") kp.value = kp.value.slice(0, -1);
+  else if (k === "space") { if (kp.value && !kp.value.endsWith(" ") && kp.value.length < kp.max) kp.value += " "; }
+  else if (kp.value.length < kp.max) kp.value += k;
+  kpShow();
+}
+function kpClose(result) {
+  if (!kp) return;
+  const done = kp.resolve;
+  kp = null;
+  $("#keypad").hidden = true;
+  done(result);
+}
+$("#kp-keys").addEventListener("click", (ev) => { const b = ev.target.closest("[data-k]"); if (b) kpKey(b.dataset.k); });
+$("#kp-cancel").addEventListener("click", () => kpClose(null));
+$("#kp-clear").addEventListener("click", () => { if (kp) { kp.value = ""; kpShow(); } });
+$("#kp-done").addEventListener("click", () => kpClose(kp ? kp.value.trim() : null));
+document.addEventListener("keydown", (ev) => {   // a USB keyboard works too
+  if (!kp) return;
+  const k = ev.key.length === 1 ? ev.key.toUpperCase() : ev.key;
+  if (k === "Escape") kpClose(null);
+  else if (k === "Enter") kpClose(kp.value.trim());
+  else if (k === "Backspace") kpKey("del");
+  else if (k === " " && kp.mode === "reg") kpKey("space");
+  else if (/^[0-9]$/.test(k) || (kp.mode === "reg" && /^[A-Z]$/.test(k))) kpKey(k);
+  else return;
+  ev.preventDefault();
+});
+
 const OUTPUT_TESTS = [
   { cmd: "fuel_pump", name: "Fuel pump", look: "Listen at the fuel tank: the pump should run for a few seconds, and the battery dips a little. Silence points to the fuel pump relay, its fuse, the wiring or the pump." },
   { cmd: "glow_plugs", name: "Glow plugs", look: "The battery should dip while the glow plugs draw current. Little or no dip points to the glow plug relay, its fuse, or the plugs themselves." },

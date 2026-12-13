@@ -27,6 +27,15 @@ BASE = "http://127.0.0.1:8000"
 HOME = {}   # the dev launcher's temporary home, for the screens that change it
 
 
+def chromium_for_pdfs():
+    """The History screen's PDFs: Playwright's own Chromium stands in for the Pi's."""
+    exe = os.environ.get("TD5_CHROMIUM")
+    if not exe:
+        with playwright.sync_playwright() as p:
+            exe = p.chromium.executable_path
+    return exe
+
+
 def port_busy(port):
     with socket.socket() as s:
         return s.connect_ex(("127.0.0.1", port)) == 0
@@ -58,13 +67,14 @@ def dev_launcher(tmp_path_factory, d2_copy):
               "Pi's screen", base + b"\n# 3\n")
     gh.set_up()
     gh.install(base + b"\n# 1\n")
-    HOME["dir"] = home
+    HOME["dir"], HOME["state"] = home, state
     env = {**os.environ, "HOME": str(home), "TD5_CABLE": "/dev/null",
            "TD5_BACKLIGHT_GLOB": str(home / "bl" / "*"), "TD5_TEST_STATE": str(state),
            "FAKE_SERIAL_LOG": str(state / "serial.log"), "FAKE_WABCO_MODE": "normal",
            "FAKE_WABCO_STATE": str(state / "wabco.json"),
            "FAKE_TD5_SERIAL": str(FAKES / "serial-td5" / "serial" / "__init__.py"),
-           "PATH": f"{FAKES / 'bin'}{os.pathsep}{os.environ['PATH']}"}
+           "PATH": f"{FAKES / 'bin'}{os.pathsep}{os.environ['PATH']}",
+           "TD5_CHROMIUM_BIN": os.environ.get("TD5_CHROMIUM_BIN") or chromium_for_pdfs()}
     for k in ("TD5_ATTACK_PLAN", "TD5_ATTACK_LOG"):
         env.pop(k, None)
     proc = subprocess.Popen([sys.executable, str(ROOT / "launcher.py")], cwd=ROOT, env=env,
@@ -219,6 +229,54 @@ def quick_result(page):
 def outputs_start(page): go_home(page); page.click("#open-outputs")
 
 
+def history(page): go_home(page); page.click("#open-history"); page.wait_for_timeout(1200)
+
+
+def history_keypad(page):
+    history(page)
+    page.click("#hist-reg-btn")
+    for key in ("A", "B", "1", "2", "space", "C", "D", "E"):
+        page.click(f"#kp-keys [data-k='{key}']")
+
+
+def history_reg_saved(page):
+    page.click("#kp-done")
+    page.wait_for_timeout(1200)
+    assert page.text_content("#hist-plate") == "AB12 CDE"
+
+
+def history_mileage(page):
+    page.click("[data-ha='mileage']")
+    page.keyboard.type("123456")
+
+
+def history_message(page, button):
+    page.click(f"[data-ha='{button}']")
+    page.wait_for_function("() => { const t = document.querySelector('#hist-msg').textContent; "
+                           "return t && !t.endsWith('\u2026'); }", timeout=90000)
+    page.wait_for_timeout(1000)
+
+
+def history_pdf(page):
+    page.click("#kp-done")
+    page.wait_for_timeout(1000)
+    history_message(page, "pdf")
+    assert page.text_content("#hist-msg").startswith("Saved the PDF"), page.text_content("#hist-msg")
+
+
+def history_usb(page):
+    (HOME["state"] / "usbstick").mkdir(exist_ok=True)
+    history_message(page, "usb")
+    assert "You can take the stick out" in page.text_content("#hist-msg"), page.text_content("#hist-msg")
+    assert list((HOME["state"] / "usbstick" / "td5-reports").glob("AB12CDE-*.pdf"))
+
+
+def storage(page): history(page); page.click("#open-storage"); page.wait_for_timeout(800)
+
+
+def storage_confirm(page): storage(page); page.click("[data-st='logs-ask']")
+
+
 def outputs_ran(page):
     outputs_start(page)
     page.click("#ot-conn")
@@ -294,6 +352,10 @@ SCREENS = [("home", home, True), ("gauges-driving", gauges_driving, True),
            ("bleed", bleed_start, False), ("bleed-running", bleed_running, False), ("bleed-done", bleed_done, False),
            ("updates-not-set-up", updates_not_set_up, False), ("updates", updates, False),
            ("updates-checked", updates_checked, False), ("updates-installed", updates_installed, False),
+           ("history", history, True), ("history-keypad", history_keypad, True),
+           ("history-reg-saved", history_reg_saved, True), ("history-mileage", history_mileage, True),
+           ("history-pdf", history_pdf, True), ("history-usb", history_usb, True),
+           ("storage", storage, True), ("storage-confirm", storage_confirm, True),
            ("home-after-faults", home, True)]
 
 
@@ -333,6 +395,8 @@ BACK_TRIPS = [
     (["#open-abs", "#abs-live-btn"], "abslive", "abs"),
     (["#open-quick", "[data-qc='faults']"], "faults", "quick"), (["#open-quick", "[data-qc='abs']"], "abs", "quick"),
     (["#open-quick", "[data-qc='ecu']"], "ecu", "quick"), (["#open-faults", "#gauges-nav"], "gauges", "faults"),
+    (["#open-history"], "history", "chooser"), (["#open-history", "#open-storage"], "storage", "history"),
+    (["#open-quick", "#qc-report"], "history", "quick"), (["#open-faults", "#fc-report"], "history", "faults"),
 ]
 
 
@@ -353,3 +417,15 @@ def test_back_walks_back_out(page):
         page.click(tap)
         page.wait_for_timeout(500)
     assert [press_back(page) for _ in range(3)] == ["abs", "quick", "chooser"]
+
+
+def test_report_button_opens_the_saved_report(page):
+    go_home(page)
+    page.click("#open-quick")
+    page.wait_for_timeout(800)
+    rid = page.get_attribute("#qc-report", "data-id")
+    assert rid and page.is_visible("#qc-report")
+    page.click("#qc-report")
+    page.wait_for_timeout(1200)
+    assert page.get_attribute(f"[data-hist='{rid}']", "aria-current") == "true"
+    assert page.get_attribute("#hist-frame", "src").startswith(f"/api/history/{rid}/report")

@@ -11,13 +11,18 @@ and shows live engine data.
 
 ## What it does
 
-Home has Quick check and Fault codes first, then a column for each unit: **Engine ECU** and **ABS**.
+Home has Quick check, Fault codes and History first, then a column for each unit: **Engine ECU** and **ABS**.
 
 - **Quick check:** both units' fault codes, the battery (charged, or charging with the engine
   running) and the coolant, read in one go and shown on one page. Read-only.
 - **Fault codes:** reads the engine ECU's and the ABS unit's faults side by side, current and
   stored, and clears either one after a confirm. A clear reads the codes before and after, so you
   see what went and what came straight back. **Read both** reads the engine, then the ABS.
+- **History:** every engine and ABS read and clear is saved by itself, as a report with the date,
+  the reg and the ECU's names. Reads within 15 minutes of each other share a report. Add the
+  mileage, **Save PDF** (made by the Pi's own Chromium), or **Copy to USB** stick. Type the reg
+  once and it goes on every report. **Storage** shows what the history, recorded drives and tool
+  logs take up, and deletes them after a confirm.
 - **Gauges:** rev counter, boost, coolant, battery, road speed and more, live from the engine ECU
   through openhood. An engine check page shows injector balance and the accelerator pedal tracks.
   **Record** saves a drive to CSV.
@@ -43,6 +48,8 @@ Home has Quick check and Fault codes first, then a column for each unit: **Engin
 | ![Quick check](docs/screens/quick-result.png) | ![Fault codes](docs/screens/faults-engine-read.png) |
 | **Output tests** | **ABS bleed** |
 | ![Output tests](docs/screens/outputs-ran.png) | ![ABS bleed](docs/screens/bleed-done.png) |
+| **History** | **Storage** |
+| ![History](docs/screens/history.png) | ![Storage](docs/screens/storage.png) |
 
 ## Safety
 

@@ -1,0 +1,13 @@
+#!/bin/sh
+# A USB stick is plugged in while $STATE/usbstick exists (that folder stands in for the stick).
+# It's mounted while $STATE/usbstick.mounted exists. The SD card is always there.
+S="${TD5_TEST_STATE:-$(dirname "$0")/../../state}"
+SD='{"name":"mmcblk0","path":"/dev/mmcblk0","tran":null,"type":"disk","fstype":null,"label":null,"size":"29.7G","mountpoint":null,
+ "children":[{"name":"mmcblk0p1","path":"/dev/mmcblk0p1","tran":null,"type":"part","fstype":"vfat","label":"bootfs","size":"512M","mountpoint":"/boot/firmware"},
+             {"name":"mmcblk0p2","path":"/dev/mmcblk0p2","tran":null,"type":"part","fstype":"ext4","label":"rootfs","size":"29.2G","mountpoint":"/"}]}'
+if [ -d "$S/usbstick" ]; then
+  MP=null; [ -f "$S/usbstick.mounted" ] && MP="\"$S/usbstick\""
+  printf '{"blockdevices":[%s,\n{"name":"sda","path":"/dev/sda","tran":"usb","type":"disk","fstype":null,"label":null,"size":"14.6G","mountpoint":null,\n "children":[{"name":"sda1","path":"/dev/sda1","tran":null,"type":"part","fstype":"vfat","label":"STICK","size":"14.6G","mountpoint":%s}]}]}\n' "$SD" "$MP"
+else
+  printf '{"blockdevices":[%s]}\n' "$SD"
+fi
