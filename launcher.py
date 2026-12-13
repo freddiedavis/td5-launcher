@@ -3533,11 +3533,10 @@ PAGE_TEMPLATE = r"""<!doctype html>
   <section id="chooser" class="panel">
     <div class="home3">
       <div class="col">
-        <h2>Start here</h2>
         <button type="button" class="tile hero" id="open-quick">
           <span class="lamp sm" id="lamp-quick">Not run</span>
           <b>Quick check</b>
-          <span class="desc">Engine and ABS fault codes, the battery and the coolant, in one go. Read-only, about two minutes.</span>
+          <span class="desc">Engine and ABS fault codes.</span>
           <span class="go">Run it</span>
         </button>
         <button type="button" class="item" id="open-faults">
@@ -3556,7 +3555,7 @@ PAGE_TEMPLATE = r"""<!doctype html>
               <circle cx="32" cy="32" r="5" fill="currentColor"/>
             </svg>
           </span>
-          <span><b>Gauges</b><span class="desc">Live data, injector balance and the pedal tracks. Record a drive.</span></span>
+          <span><b>Live data</b><span class="desc">Gauges, injector balance and the pedal tracks. Record a drive.</span></span>
         </button>
         <button type="button" class="item" id="open-outputs">
           <span class="lamp" id="lamp-outputs">Not run</span>
@@ -3564,11 +3563,11 @@ PAGE_TEMPLATE = r"""<!doctype html>
         </button>
         <button type="button" class="item" id="open-brake">
           <span class="lamp" id="lamp-brake">Not run</span>
-          <span><b>Brake switch</b><span class="desc">Four pedal readings, with a pass or fail.</span></span>
+          <span><b>Brake switch</b><span class="desc">Pedal sensor readings, with a pass or fail.</span></span>
         </button>
         <button type="button" class="item" id="open-ecu">
           <span class="lamp" id="lamp-ecu">Not read</span>
-          <span><b>ECU info</b><span class="desc">Map and tune names, part number. Read once and kept.</span></span>
+          <span><b>ECU info</b><span class="desc">Map and tune names.</span></span>
         </button>
       </div>
       <div class="col">
@@ -3579,7 +3578,7 @@ PAGE_TEMPLATE = r"""<!doctype html>
         </button>
         <button type="button" class="item" id="open-pump">
           <span class="lamp" id="lamp-pump">Not run</span>
-          <span><b>Pump run</b><span class="desc">Runs the ABS pump once, with the wheels still.</span></span>
+          <span><b>Pump run</b><span class="desc">Runs the ABS pump once.</span></span>
         </button>
         <button type="button" class="item" id="open-bleed">
           <span class="lamp" id="lamp-bleed">Not run</span>
@@ -4015,7 +4014,7 @@ async function goHome() {
     "/api/ecuinfo", "/api/enginefaults", "/api/abstools", "/api/bench/engine", "/api/bench/abs"]
     .map((p) => api(p).catch(() => null)));
   const running = st && st.tool && st.state !== "exited" ? st.tool : null;
-  $("#running").textContent = !running ? "One thing uses the cable at a time."
+  $("#running").textContent = !running ? ""
     : running === "openhood" && !ohPage ? "openhood is running for Gauges." : `${NAMES[running]} is running.`;
   $("#stop").hidden = !running;
   toolTabs(running);
