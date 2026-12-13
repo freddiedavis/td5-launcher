@@ -307,3 +307,49 @@ def test_screen(page, name, goto, main):
     assert info["overX"] <= 0, f"{info['overX']} px wider than the screen"
     if main:
         assert info["overY"] <= 0, f"a main screen scrolls by {info['overY']} px"
+
+
+def visible_panel(page):
+    page.wait_for_timeout(700)
+    return page.evaluate("""() => { const p = [...document.querySelectorAll('main > section.panel')]
+                                    .find((s) => !s.hidden); return p ? p.id : 'view'; }""")
+
+
+def press_back(page):
+    page.locator("main > section.panel:not([hidden]) button:visible", has_text="Back").first.click()
+    return visible_panel(page)
+
+
+# (what to tap from Home, the screen that opens, where its Back goes)
+BACK_TRIPS = [
+    (["#open-quick"], "quick", "chooser"), (["#open-faults"], "faults", "chooser"),
+    (["#open-gauges"], "gauges", "chooser"), (["#gauges-nav"], "gauges", "chooser"),
+    (["#open-outputs"], "outputs", "chooser"), (["#open-brake"], "brake", "chooser"),
+    (["#open-ecu"], "ecu", "chooser"), (["#open-abs"], "abs", "chooser"),
+    (["#open-pump"], "abstool", "chooser"),              # not ABS check: it wasn't opened from there
+    (["#open-bleed"], "bleed", "chooser"), (["#open-net"], "network", "chooser"),
+    (["#chip-net"], "network", "chooser"), (["#update"], "updates", "chooser"),
+    (["#open-abs", "#abs-pump-btn"], "abstool", "abs"), (["#open-abs", "#abs-clear-btn"], "abstool", "abs"),
+    (["#open-abs", "#abs-live-btn"], "abslive", "abs"),
+    (["#open-quick", "[data-qc='faults']"], "faults", "quick"), (["#open-quick", "[data-qc='abs']"], "abs", "quick"),
+    (["#open-quick", "[data-qc='ecu']"], "ecu", "quick"), (["#open-faults", "#gauges-nav"], "gauges", "faults"),
+]
+
+
+@pytest.mark.parametrize("taps,screen,back_to", BACK_TRIPS, ids=["-".join(t[0]) for t in BACK_TRIPS])
+def test_back_goes_where_you_came_from(page, taps, screen, back_to):
+    go_home(page)
+    for tap in taps:
+        page.click(tap)
+        page.wait_for_timeout(500)
+    assert visible_panel(page) == screen
+    assert press_back(page) == back_to
+    assert not page.errors
+
+
+def test_back_walks_back_out(page):
+    go_home(page)
+    for tap in ("#open-quick", "[data-qc='abs']", "#abs-pump-btn"):
+        page.click(tap)
+        page.wait_for_timeout(500)
+    assert [press_back(page) for _ in range(3)] == ["abs", "quick", "chooser"]
