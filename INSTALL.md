@@ -75,16 +75,17 @@ On the Pi, as your normal user (not with sudo; it asks for your password when it
 bash ~/td5-launcher/td5-setup.sh
 ```
 
-It's safe to run again: each step checks first. It does six things:
+It's safe to run again: each step checks first. It does seven things:
 
 | Step | What it does | Where |
 |---|---|---|
 | 1. Touch fix | Turns off labwc's mouse emulation for touch, so a swipe scrolls instead of selecting. | `~/.config/labwc/rc.xml` |
-| 2. Packages and openhood | Installs git, nodejs, npm and python3-gpiozero, then openhood into your home so the launcher can update it without sudo. openhood needs Node 20 or newer; it warns if yours is older. | `~/.local/bin/openhood` |
+| 2. Packages and openhood | Installs git, openssh-client, nodejs, npm and python3-gpiozero, then openhood into your home so the launcher can update it without sudo. openhood needs Node 20 or newer; it warns if yours is older. | `~/.local/bin/openhood` |
 | 3. discovery2-diag | Points the clone at Leijoma's repo and resets it to the latest version. Skipped with a warning if `~/discovery2-diag` isn't a git checkout. | `~/discovery2-diag` |
 | 4. Screen brightness | A udev rule that lets the `video` group set the backlight, and adds you to that group. Without a backlight the launcher hides its brightness button. | `/etc/udev/rules.d/99-td5-backlight.rules` |
 | 5. Shutdown button | A service that powers off when GPIO3 is held to ground for 2 s. Skipped if I2C is on in `/boot/firmware/config.txt`, because I2C uses GPIO3. | `td5-button.service` |
 | 6. Fallback hotspot | A NetworkManager hotspot called `Td5-Pi` with a random 12-character password, and a service that starts it if no network turns up within 60 s of boot. Sets the Wi-Fi country to GB if it's unset. | `td5-hotspot-fallback.service`, `~/td5-launcher/hotspot.txt` |
+| 7. Launcher updates | A read-only deploy key for the launcher's GitHub repo, GitHub's host keys (from its API, over HTTPS), and a clone of the repo for the launcher to update from. Prints the key and waits while you add it on GitHub; see Updating the launcher. | `~/.ssh/td5_launcher_deploy`, `~/td5-launcher/repo` |
 
 The hotspot password is printed at the end, kept in `~/td5-launcher/hotspot.txt` (readable only by
 you), and shown on the launcher's **Network and SSH** screen. Running the script again keeps the
@@ -157,35 +158,118 @@ has its own confirm screen, and Run pump refuses unless all four wheels read sti
 
 ## Updating the launcher
 
-Before you deploy, on the Mac:
+The Pi fetches the launcher from GitHub itself, so after the setup below there's no more `scp`.
+
+### Set it up once
+
+The first launcher that can update itself still goes across by hand, with the setup script that
+gives the Pi its key. On home Wi-Fi (the hotspot has no internet), from the Mac:
+
+```bash
+ssh td5@10.12.0.24 'cp ~/td5-launcher/launcher.py ~/td5-launcher/launcher.py.bak'
+```
+
+```bash
+scp launcher.py td5-setup.sh td5@10.12.0.24:~/td5-launcher/
+```
+
+Then on the Pi:
+
+```bash
+bash ~/td5-launcher/td5-setup.sh
+```
+
+Step 7 makes the Pi a key and prints it as one line starting `ssh-ed25519`. On GitHub, open the
+td5-launcher repo, then **Settings**, **Deploy keys**, **Add deploy key**. Paste the line, call it
+`td5-diagnostic`, and leave **Allow write access** off. Back on the Pi, press Enter: it checks the
+key works and clones the repo into `~/td5-launcher/repo`. Then `sudo reboot` to start the new
+launcher.
+
+A deploy key opens this one repo and nothing else, read-only, so the Pi can't change anything on
+GitHub. To take its access away, delete the key on GitHub.
+
+The clone follows `main`. To follow another branch from the start, run the setup with
+`TD5_BRANCH=the-branch bash ~/td5-launcher/td5-setup.sh`.
+
+### Each update
+
+On the Mac, splice, run the tests, then commit and push to the branch the Pi follows:
 
 ```bash
 python3 tools/splice.py
+```
+
+```bash
 python3 -m pytest
 ```
 
-`splice.py` makes sure `launcher.py` has the current `src/page.html`. Then back up the old one,
-copy the new one and reboot:
+On the Pi, on home Wi-Fi: **Update** at the bottom of Home, **Check GitHub**, then **Install**.
+Check lists the commits that changed the launcher since the one installed. Or over SSH:
+
+```bash
+ssh td5@10.12.0.24 python3 td5-launcher/launcher.py --update
+```
+
+`--check` only looks. Install:
+
+- won't start while the cable is in use (a check, a test, a drive being recorded);
+- won't go back to an older commit than the one installed (that's what Roll back is for);
+- checks the new `launcher.py` compiles, then starts a trial copy on a spare port that has to serve
+  the page and its status. If either fails, nothing is changed;
+- backs up the old one to `~/td5-launcher/backups` (the last 10) and `launcher.py.bak`, then puts
+  the new one in place;
+- restarts the launcher, in the same process so the kiosk carries on, and the page reloads. If a
+  job took the cable meanwhile, it waits for that to finish first.
+
+**Roll back** on the Update screen, or `--rollback` over SSH, puts back the launcher from before
+the last change, the same way. Doing it again undoes the roll back.
+
+Only `launcher.py` comes from GitHub. When `td5-setup.sh` changes, run the copy in the clone:
+`bash ~/td5-launcher/repo/td5-setup.sh`.
+
+### Following another branch
+
+To try a branch before it's merged, point the clone at it, then Check and Install as usual:
+
+```bash
+ssh td5@10.12.0.24 'git -C td5-launcher/repo fetch -q && git -C td5-launcher/repo switch the-branch'
+```
+
+Switch back with `git -C td5-launcher/repo switch main`. If the branch you were following is
+merged and deleted, Check says so. Install won't go back to an older version, so if `main` is
+behind the launcher installed, Check says there's nothing newer until it catches up.
+
+### By hand
+
+The old way still works, for example when the Pi has no internet. Back up, copy, reboot:
 
 ```bash
 ssh td5@10.42.0.1 'cp ~/td5-launcher/launcher.py ~/td5-launcher/launcher.py.bak'
+```
+
+```bash
 scp launcher.py td5@10.42.0.1:~/td5-launcher/
+```
+
+```bash
 ssh -t td5@10.42.0.1 sudo reboot
 ```
 
-Use 10.12.0.24 instead of 10.42.0.1 when the Pi is on home Wi-Fi. Each deploy overwrites
-`launcher.py.bak`, so it only ever holds the version before the last one.
-
-To roll back:
+The Update screen then calls it a copy put there by hand until the next install from GitHub. If a
+launcher won't start at all, so neither Roll back nor `--rollback` can run, put the backup back by
+hand:
 
 ```bash
 ssh td5@10.42.0.1 'cp ~/td5-launcher/launcher.py.bak ~/td5-launcher/launcher.py'
+```
+
+```bash
 ssh -t td5@10.42.0.1 sudo reboot
 ```
 
 ## Updating discovery2-diag and openhood
 
-The **Update tools** button on the home screen stops any running tool, resets discovery2-diag to
+**Update tools** on the Update screen stops any running tool, resets discovery2-diag to
 the latest upstream version and installs the latest openhood. It needs the internet, so use it on
 home Wi-Fi, not the hotspot.
 

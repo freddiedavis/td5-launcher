@@ -15,6 +15,7 @@ import time
 from pathlib import Path
 
 import pytest
+from fake_github import FakeGitHub
 
 playwright = pytest.importorskip("playwright.sync_api", reason="Playwright for Python isn't installed")
 
@@ -23,6 +24,7 @@ ROOT = Path(__file__).resolve().parent.parent
 FAKES = ROOT / "test" / "fakes"
 SHOTS = ROOT / "test" / "screens"
 BASE = "http://127.0.0.1:8000"
+HOME = {}   # the dev launcher's temporary home, for the screens that change it
 
 
 def port_busy(port):
@@ -46,6 +48,17 @@ def dev_launcher(tmp_path_factory, d2_copy):
     shutil.copytree(d2_copy("serial-wabco"), home / "discovery2-diag")
     os.remove(home / "discovery2-diag" / "src" / "sitecustomize.py")      # no attacks here
     shutil.copy(ROOT / "reference" / "truck-2026-12-12" / "ecu-info.json", home / "td5-launcher")
+    # The Update screen: a stand-in for GitHub with newer launchers than the one installed.
+    gh = FakeGitHub(tmp_path_factory.mktemp("github"), home / "td5-launcher")
+    base = (ROOT / "launcher.py").read_bytes()
+    gh.commit("Test: the version installed", base + b"\n# 1\n")
+    gh.commit("Test: README only", readme="test")
+    gh.commit("Test: a second version", base + b"\n# 2\n")
+    gh.commit("Test: a third version, with a longer subject line to see how the list wraps on the "
+              "Pi's screen", base + b"\n# 3\n")
+    gh.set_up()
+    gh.install(base + b"\n# 1\n")
+    HOME["dir"] = home
     env = {**os.environ, "HOME": str(home), "TD5_CABLE": "/dev/null",
            "TD5_BACKLIGHT_GLOB": str(home / "bl" / "*"), "TD5_TEST_STATE": str(state),
            "FAKE_SERIAL_LOG": str(state / "serial.log"), "FAKE_WABCO_MODE": "normal",
@@ -238,6 +251,34 @@ def bleed_done(page):
     page.wait_for_timeout(1200)
 
 
+def updates(page): go_home(page); page.click("#update")
+
+
+def updates_not_set_up(page):
+    repo = HOME["dir"] / "td5-launcher" / "repo"
+    repo.rename(repo.with_name("repo-off"))
+    try:
+        updates(page)
+        page.wait_for_timeout(300)
+    finally:
+        repo.with_name("repo-off").rename(repo)
+
+
+def updates_checked(page):
+    updates(page)
+    page.click("#up-check")
+    wait_api(page, "/api/selfupdate", lambda st: not st["busy"])
+    page.wait_for_timeout(1200)
+
+
+def updates_installed(page):
+    page.click("#up-install")
+    wait_api(page, "/api/selfupdate", lambda st: not st["busy"])
+    page.wait_for_timeout(1200)
+    st = api(page, "/api/selfupdate")
+    assert st["ok"] and st["installed"]["subject"].startswith("Test: a third version"), st["log"]
+
+
 SCREENS = [("home", home, True), ("gauges-driving", gauges_driving, True),
            ("gauges-engine-check", gauges_check, True), ("network", network, False),
            ("brake", brake, False), ("abs", abs_start, False), ("abs-result", abs_result, False),
@@ -251,6 +292,8 @@ SCREENS = [("home", home, True), ("gauges-driving", gauges_driving, True),
            ("faults-both", faults_both, False),
            ("outputs", outputs_start, False), ("outputs-ran", outputs_ran, False),
            ("bleed", bleed_start, False), ("bleed-running", bleed_running, False), ("bleed-done", bleed_done, False),
+           ("updates-not-set-up", updates_not_set_up, False), ("updates", updates, False),
+           ("updates-checked", updates_checked, False), ("updates-installed", updates_installed, False),
            ("home-after-faults", home, True)]
 
 

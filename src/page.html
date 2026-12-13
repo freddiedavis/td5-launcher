@@ -211,6 +211,10 @@
   .faults.eng li.stored::before { background:var(--amber); }
   .fc-actions { display:flex; gap:10px; }
   .fc-actions .btn { flex:1; min-height:46px; padding:0 12px; }
+  .up-commits { margin:4px 0 0; padding:0; list-style:none; font-size:14px; }
+  .up-commits li { display:grid; grid-template-columns:68px 52px 1fr; gap:6px; padding:2px 0; }
+  .up-commits code, .up-ver code { font-size:13px; }
+  .fc-body pre { max-height:150px; margin-top:6px; font-size:12px; }
 
   /* ---- home: start here, engine ECU, ABS ---- */
   .home3 { flex:1; min-height:0; display:grid; grid-template-columns:1fr 1fr 1fr; gap:16px; }
@@ -456,7 +460,7 @@
       <button type="button" class="btn quiet" data-tool="d2">Dashboard</button>
       <button type="button" class="btn quiet" data-tool="openhood">openhood</button>
       <button type="button" class="btn quiet" id="open-net">Network and SSH</button>
-      <button type="button" class="btn quiet" id="update">Update tools</button>
+      <button type="button" class="btn quiet" id="update">Update</button>
     </div>
   </section>
 
@@ -690,6 +694,34 @@
     </div>
   </section>
 
+  <section id="updates" class="panel work" hidden>
+    <div class="panel-head">
+      <button type="button" class="btn back">Back</button>
+      <h1>Update</h1>
+      <span></span>
+    </div>
+    <ul class="pre"><li>Home Wi-Fi, not the hotspot</li><li>Nothing using the cable</li><li>The launcher restarts by itself</li></ul>
+    <div class="fc-grid">
+      <div class="card fc">
+        <div class="fc-head"><h2>Launcher, from GitHub</h2><span class="lamp sm" id="up-lamp">Not checked</span></div>
+        <div class="fc-body" id="up-body"></div>
+        <div class="fc-actions">
+          <button type="button" class="btn" id="up-check">Check GitHub</button>
+          <button type="button" class="btn primary" id="up-install" hidden>Install</button>
+          <button type="button" class="btn" id="up-back" hidden>Roll back</button>
+        </div>
+      </div>
+      <div class="card fc">
+        <div class="fc-head"><h2>discovery2-diag and openhood</h2></div>
+        <div class="fc-body">
+          <p class="lead">Moves both to their latest versions.</p>
+          <p class="fine">They aren't pinned, and the launcher's helpers use discovery2-diag's insides: run the tests against a new version on the Mac first (INSTALL.md).</p>
+        </div>
+        <div class="fc-actions"><button type="button" class="btn" id="update-tools">Update tools</button></div>
+      </div>
+    </div>
+  </section>
+
   <section id="message" class="panel center" hidden>
     <h1 id="msg-title"></h1>
     <p class="note" id="msg-text"></p>
@@ -703,11 +735,12 @@ const $ = (s) => document.querySelector(s);
 const view = $("#view");
 const NAMES = { d2: "Dashboard", openhood: "openhood" };
 let poll = null, busy = false, lastHealth = null;
+let runId = null;   // the launcher's: a new one means it restarted (an update), so reload
 let liveOn = false;  // the live ABS view has a session open on the Pi
 
 function show(which) {
   for (const id of ["chooser", "gauges", "network", "brake", "abs", "abstool", "abslive", "ecu", "faults", "quick",
-                    "outputs", "bleed", "message"]) $("#" + id).hidden = which !== id;
+                    "outputs", "bleed", "updates", "message"]) $("#" + id).hidden = which !== id;
   // Leaving a bench's screen lets go of its unit (the Pi also does after 20 s unseen).
   if (bench.key && which !== (bench.key === "engine" ? "outputs" : "bleed")) {
     api(`/api/bench/${bench.key}/disconnect`, "POST").catch(() => {});
@@ -845,6 +878,8 @@ function chip(id, text, cls) {
 }
 
 function renderHealth(h) {
+  if (runId && h.run && h.run !== runId) return location.reload();
+  runId = runId || h.run;
   lastHealth = h;
   chip("#chip-rec", num(h.recording) ? `Rec ${clock(h.recording)}` : null, "bad");
   chip("#chip-cable", h.cable ? "Cable" : "No cable", h.cable ? "ok" : "");
@@ -898,18 +933,86 @@ async function renderNetwork() {
 }
 
 /* ---- update ---- */
+// The launcher updates itself from GitHub (check, install, roll back; the Pi tests a new one
+// before it's put in place, then restarts); discovery2-diag and openhood update as before.
+let upRestart = false;  // seen the launcher restarting: reload the page once it's back
+async function openUpdates() {
+  stopPolling(); show("updates");
+  try { renderUpdates(await api("/api/selfupdate")); } catch (e) {}
+}
+const UP_BUSY = { check: "Checking", install: "Installing", rollback: "Rolling back" };
+function renderUpdates(st) {
+  const lamp = $("#up-lamp"), body = $("#up-body"), res = st.result;
+  // The end of the log is what matters (how it ended); the box shows only what fits.
+  const log = st.log ? `<pre>${esc(st.log.split("\n").slice(st.busy ? -8 : -5).join("\n"))}</pre>` : "";
+  const busy = !!st.busy || !!st.restarting;
+  $("#up-check").disabled = busy || !st.set_up;
+  $("#up-install").hidden = busy || !res || res.up_to_date || res.older || !st.set_up;
+  $("#up-back").hidden = busy || !st.backups;
+  if (st.restarting) {
+    setLamp(lamp, ["check", "Restarting"], "sm");
+    body.innerHTML = `<p class="lead">Restarting with the new version. This page reloads by itself.</p>${log}`;
+    return;
+  }
+  if (st.busy) {
+    setLamp(lamp, ["", UP_BUSY[st.busy] || "Working"], "sm");
+    body.innerHTML = `<p class="lead">${UP_BUSY[st.busy] || "Working"}…</p>${log}`;
+    return;
+  }
+  const inst = st.installed || {};
+  const ver = inst.known
+    ? `<code>${esc(inst.short)}</code> from ${esc(inst.date)}: ${esc(inst.subject)}`
+    : inst.missing ? "No launcher.py in ~/td5-launcher."
+    : !st.set_up ? "Not known until updates are set up."
+    : "A copy put there by hand, not a version GitHub has.";
+  const parts = [`<p class="up-ver"><b>Installed:</b> ${ver}</p>`];
+  if (!st.set_up) {
+    setLamp(lamp, ["", "Not set up"], "sm");
+    parts.push(`<p class="fine">Not set up yet. Run td5-setup.sh once: it gives the Pi a read-only key to the repo and makes the clone (INSTALL.md, Updating the launcher).</p>`);
+  } else {
+    parts.push(`<p class="fine">Follows <b>${esc(st.branch || "?")}</b> on GitHub.${st.backups ? ` ${st.backups} backup${st.backups > 1 ? "s" : ""} kept for Roll back.` : ""}</p>`);
+    if (!res) setLamp(lamp, ["", "Not checked"], "sm");
+    else if (res.up_to_date) setLamp(lamp, ["pass", "Up to date"], "sm");
+    else if (res.older) setLamp(lamp, ["", "Nothing newer"], "sm");
+    else setLamp(lamp, ["check", "Update ready"], "sm");
+    if (res && !res.up_to_date && !res.older) {
+      parts.push(`<h3>On GitHub: <code>${esc(res.short)}</code> from ${esc(res.date)}</h3>`);
+      parts.push(`<ul class="up-commits">${res.commits.map((c) =>
+        `<li><code>${esc(c.short)}</code><span>${esc(c.date)}</span><span>${esc(c.subject)}</span></li>`).join("")}</ul>`);
+    }
+  }
+  if (st.ok === false || (res && res.older) || (st.last && st.last !== "check")) parts.push(log);
+  if (!st.runs_installed) parts.push(`<p class="fine">This launcher isn't the one in ~/td5-launcher, so it won't restart itself after an install.</p>`);
+  body.innerHTML = parts.join("");
+}
+async function upRun(what) {
+  stopPolling(); upRestart = false;
+  try { renderUpdates(await api(`/api/selfupdate/${what}`, "POST")); }
+  catch (e) { return message("Couldn't start that", e.message, e.log, openUpdates); }
+  poll = setInterval(upTick, 1000);
+}
+async function upTick() {
+  let st;
+  try { st = await api("/api/selfupdate"); } catch (e) { return; }   // down while it restarts
+  if (upRestart && !st.restarting) { stopPolling(); return location.reload(); }
+  if (st.restarting) upRestart = true;
+  renderUpdates(st);
+  if (!st.busy && !st.restarting) stopPolling();
+}
+
 async function runUpdate() {
   stopPolling();
   try { await api("/api/update", "POST"); }
-  catch (e) { return message("Couldn't start the update", e.message); }
+  catch (e) { return message("Couldn't start the update", e.message, "", openUpdates); }
   setActive(null); clearView();
   const tick = async () => {
     let u;
     try { u = await api("/api/update"); } catch (e) { return; }
-    if (u.running) return message("Updating tools…", "This needs the internet and can take a few minutes.", u.log);
+    if (u.running) return message("Updating tools…", "This needs the internet and can take a few minutes.", u.log, openUpdates);
     stopPolling();
     message(u.ok ? "Tools updated" : "The update didn't finish",
-            u.ok ? "Both tools are on their latest versions." : "Check the Pi is online, then try again.", u.log);
+            u.ok ? "Both tools are on their latest versions." : "Check the Pi is online, then try again.", u.log,
+            openUpdates);
   };
   await tick();
   poll = setInterval(tick, 1000);
@@ -2228,7 +2331,11 @@ $("#stop").addEventListener("click", async () => {
   try { await api("/api/stop", "POST"); } catch (e) {}
   setActive(null); clearView(); goHome();
 });
-$("#update").addEventListener("click", runUpdate);
+$("#update").addEventListener("click", openUpdates);
+$("#update-tools").addEventListener("click", runUpdate);
+$("#up-check").addEventListener("click", () => upRun("check"));
+$("#up-install").addEventListener("click", () => upRun("install"));
+$("#up-back").addEventListener("click", () => upRun("rollback"));
 $("#open-faults").addEventListener("click", openFaults);
 $("#open-brake").addEventListener("click", openBrake);
 $("#open-abs").addEventListener("click", openAbs);

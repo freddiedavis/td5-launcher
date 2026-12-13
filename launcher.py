@@ -27,7 +27,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-PORT = 8000
+PORT = int(os.environ.get("TD5_PORT") or 8000)   # TD5_PORT: only for an update's trial run
 HOME = Path.home()
 USER = getpass.getuser()
 APP_DIR = HOME / "td5-launcher"
@@ -215,11 +215,16 @@ def cycle_brightness():
     return nxt
 
 
+# Changes each time the launcher starts, so a page left open (the kiosk's) reloads after an
+# update restarts it, rather than running the old page against the new launcher.
+RUN_ID = f"{time.time():.3f}"
+
+
 def health():
     rec = GAUGES.rec  # read without the lock: only for the header lamp
     return {"cable": find_cable(), "power": power_state(), "temp": temperature(),
             "net": network_state(), "clock_synced": clock_synced(),
-            "brightness": brightness_pct(), "user": USER,
+            "brightness": brightness_pct(), "user": USER, "run": RUN_ID,
             "recording": int(time.monotonic() - rec["started"]) if rec else None}
 
 
@@ -403,6 +408,440 @@ class Updater:
 
 
 UPDATER = Updater()
+
+
+# --- Update the launcher from GitHub ------------------------------------------------------------
+# Fred, 13 Dec 2026: "now it's on github, is there an option of update from github? Rather than scp
+# every time". td5-setup.sh clones the repo into REPO_DIR with a read-only deploy key, following a
+# branch (main unless switched). An install fetches that branch and takes its launcher.py, then:
+#   1. it must compile, and a trial copy started on a spare port must serve the page and
+#      /api/status, or it isn't put in place;
+#   2. the running launcher.py is backed up first (BACKUP_DIR, the last KEEP_BACKUPS, and
+#      launcher.py.bak as before), then the new one replaces it in one rename;
+#   3. the launcher restarts itself (same process, so the kiosk's autostart is undisturbed) and
+#      the page reloads.
+# It won't install while the cable is in use, nor go back to an older commit than the one
+# installed (that's what Roll back is for). Roll back puts the newest backup back, the same way.
+# Over SSH: python3 ~/td5-launcher/launcher.py --check | --update | --rollback
+REPO_DIR = APP_DIR / "repo"
+BACKUP_DIR = APP_DIR / "backups"
+LAUNCHER_FILE = APP_DIR / "launcher.py"   # where the kiosk's autostart runs it from
+KEEP_BACKUPS = 10
+GIT_ENV = {"GIT_TERMINAL_PROMPT": "0", "GIT_SSH_COMMAND": "ssh -o BatchMode=yes -o ConnectTimeout=15"}
+
+
+def git_blob(data):
+    """Git's id for a file's contents, so a launcher.py can be found in the repo's history."""
+    import hashlib
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+
+
+def git(*args, timeout=20):
+    """(exit code, output) of git in REPO_DIR, never prompting for anything."""
+    try:
+        r = subprocess.run(["git", "-C", str(REPO_DIR), *args], capture_output=True, timeout=timeout,
+                           env={**os.environ, **GIT_ENV})
+        return r.returncode, (r.stdout + r.stderr).decode("utf-8", "replace").strip()
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return 1, str(e)
+
+
+def free_port():
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def trial_run(path, wait=25):
+    """Start a launcher.py on a spare port and check it serves the page and /api/status.
+    None if it does, else what went wrong. It touches no cable: the launcher only serves until asked."""
+    port = free_port()
+    proc = subprocess.Popen([sys.executable, str(path)], cwd=str(path.parent),
+                            env={**os.environ, "TD5_PORT": str(port)},
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                            start_new_session=True)
+    try:
+        end = time.monotonic() + wait
+        while time.monotonic() < end:
+            if proc.poll() is not None:
+                err = proc.stderr.read().decode("utf-8", "replace").strip().splitlines()
+                return "it stopped as it started: " + (err[-1] if err else f"exit {proc.returncode}")
+            try:
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+                conn.request("GET", "/")
+                page = conn.getresponse()
+                body = page.read()
+                conn.request("GET", "/api/status")
+                status = conn.getresponse()
+                json.loads(status.read() or b"null")
+                conn.close()
+                if page.status == 200 and b"<html" in body[:400].lower() and status.status == 200:
+                    return None
+                return f"it answered {page.status} for the page and {status.status} for /api/status"
+            except (OSError, ValueError, http.client.HTTPException):
+                time.sleep(0.3)
+        return f"it didn't answer within {wait} s"
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+        proc.stderr.close()
+
+
+class SelfUpdate:
+    """Check GitHub for a newer launcher.py, install it, or roll back, in the background."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.busy = None          # "check", "install" or "rollback" while one runs
+        self.lines = []
+        self.result = None        # the last check: branch, commits, up_to_date, ...
+        self.ok = None            # how the last run ended
+        self.last = None          # and what it was
+        self.restarting = False
+
+    # ---- what's installed, from the repo's own history ----
+    def _history(self):
+        """{blob: (commit, date, subject)} for every launcher.py the repo has had, newest first."""
+        code, out = git("log", "--all", "--no-abbrev", "--raw", "--date=format:%d %b %Y",
+                        "--format=@%H|%cd|%s", "--", "launcher.py")
+        seen, commit = {}, None
+        if code:
+            return seen
+        for line in out.splitlines():
+            if line.startswith("@"):
+                commit = line[1:].split("|", 2)
+            elif line.startswith(":") and commit and line.endswith("launcher.py"):
+                blob = line.split()[3]
+                seen.setdefault(blob, tuple(commit))
+        return seen
+
+    def installed(self):
+        """The launcher.py the kiosk runs: its commit if it came from GitHub."""
+        try:
+            blob = git_blob(LAUNCHER_FILE.read_bytes())
+        except OSError:
+            return {"commit": None, "known": False, "missing": True}
+        found = self._history().get(blob) if (REPO_DIR / ".git").exists() else None
+        if not found:
+            return {"commit": None, "known": False, "blob": blob}
+        return {"commit": found[0], "short": found[0][:7], "date": found[1], "subject": found[2],
+                "known": True, "blob": blob}
+
+    def backups(self):
+        """Newest first, by when each was made (two can share a second, so not by name)."""
+        found = []
+        try:
+            for path in BACKUP_DIR.glob("launcher-*.py"):
+                try:
+                    found.append((path.stat().st_mtime_ns, path.name, path))
+                except OSError:
+                    pass
+        except OSError:
+            pass
+        return [path for *_, path in sorted(found, reverse=True)]
+
+    def state(self):
+        with self.lock:
+            st = {"busy": self.busy, "log": "\n".join(self.lines), "result": self.result,
+                  "ok": self.ok, "last": self.last, "restarting": self.restarting}
+        if not st["busy"]:
+            st["set_up"] = (REPO_DIR / ".git").exists()
+            code, branch = git("rev-parse", "--abbrev-ref", "HEAD") if st["set_up"] else (1, "")
+            st["branch"] = branch if not code else None
+            st["installed"] = self.installed()
+            st["backups"] = len(self.backups())
+            st["runs_installed"] = self._runs_installed()
+        return st
+
+    @staticmethod
+    def _runs_installed():
+        return Path(__file__).resolve() == LAUNCHER_FILE.resolve()
+
+    def start(self, what):
+        if what not in ("check", "install", "rollback"):
+            raise LaunchError("Unknown update action.")
+        if what != "check":
+            cable_free_for_check()
+            if cable_job():
+                raise LaunchError(f"The cable is busy with {cable_job()}. Wait for it to finish, "
+                                  "then update.")
+        with self.lock:
+            if self.busy or self.restarting:
+                raise LaunchError("An update is already running.")
+            self.busy, self.lines, self.ok = what, [], None
+        threading.Thread(target=self._run, args=(what,), daemon=True).start()
+
+    def _say(self, line):
+        with self.lock:
+            self.lines.append(line)
+
+    def _run(self, what, restart=True):
+        ok = False
+        with self.lock:
+            self.last = what
+        try:
+            ok = {"check": self._check, "install": self._install, "rollback": self._rollback}[what]()
+            if ok and what != "check" and restart:
+                if not self._runs_installed():
+                    self._say(f"This launcher runs from {Path(__file__).resolve()}, not "
+                              f"{LAUNCHER_FILE}, so restart it yourself to use the new one.")
+                elif self._cable_quiet():
+                    self._say("Restarting...")
+                    with self.lock:
+                        self.restarting = True
+                else:
+                    self._say("It's in place, but the cable is still in use, so it hasn't restarted. "
+                              "Reboot once that's finished to use the new one.")
+        except Exception as e:  # noqa: BLE001 - shown on the screen, never left half done
+            self._say(f"Stopped: {type(e).__name__}: {e}")
+        finally:
+            with self.lock:
+                self.ok, self.busy = ok, None
+        if self.restarting:
+            self._restart()
+        return ok
+
+    def _cable_quiet(self, limit=600):
+        """Before restarting: let anything idle go and wait for any job on the cable to finish,
+        because a restart cuts off whatever the launcher has running."""
+        end, said = time.monotonic() + limit, False
+        while True:
+            try:
+                cable_free_for_check()
+                job = cable_job() and f"Waiting for {cable_job()} to finish before restarting."
+            except LaunchError as e:
+                job = f"{e} It restarts once that's done."
+            if not job:
+                return True
+            if time.monotonic() > end:
+                return False
+            if not said:
+                self._say(job)
+                said = True
+            time.sleep(1)
+
+    # ---- check ----
+    def _check(self):
+        with self.lock:
+            self.result = None
+        if not (REPO_DIR / ".git").exists():
+            self._say(f"Not set up: there's no clone in {REPO_DIR}. Run td5-setup.sh (INSTALL.md, "
+                      "Updating the launcher).")
+            return False
+        code, branch = git("rev-parse", "--abbrev-ref", "HEAD")
+        if code:
+            self._say(f"Couldn't tell which branch the clone follows: {branch}")
+            return False
+        self._say(f"Fetching {branch} from GitHub...")
+        code, out = git("fetch", "--prune", "origin", timeout=90)
+        if code:
+            self._say("Couldn't reach GitHub. On the hotspot the Pi has no internet: use home Wi-Fi.")
+            self._say("    " + (out.splitlines() or [""])[-1])
+            return False
+        code, target = git("rev-parse", f"origin/{branch}")
+        if code:
+            self._say(f"GitHub has no branch {branch} (merged and deleted?). Switch the clone to "
+                      "another: git -C ~/td5-launcher/repo switch main")
+            return False
+        code, new_blob = git("rev-parse", f"{target}:launcher.py")
+        if code:
+            self._say(f"{branch} has no launcher.py.")
+            return False
+        inst = self.installed()
+        res = {"branch": branch, "target": target, "short": target[:7], "blob": new_blob,
+               "up_to_date": inst.get("blob") == new_blob, "older": False, "commits": []}
+        _, head = git("log", "-1", "--date=format:%d %b %Y", "--format=%cd|%s", target)
+        res["date"], _, res["subject"] = head.partition("|")
+        if not res["up_to_date"]:
+            if inst["known"]:
+                older = git("merge-base", "--is-ancestor", target, inst["commit"])[0] == 0
+                res["older"] = older
+                span = f"{inst['commit']}..{target}"
+            else:
+                span = target
+            if not res["older"]:
+                _, log = git("log", "-15", "--date=format:%d %b", "--format=%h|%cd|%s", span, "--",
+                             "launcher.py")
+                res["commits"] = [dict(zip(("short", "date", "subject"), l.split("|", 2)))
+                                  for l in log.splitlines() if l.count("|") >= 2]
+        with self.lock:
+            self.result = res
+        if res["up_to_date"]:
+            self._say(f"Up to date: {res['short']} from {res['date']}, {res['subject']}.")
+        elif res["older"]:
+            self._say(f"GitHub's {branch} ({res['short']}) is older than the launcher installed "
+                      f"({inst['short']}). Nothing to install: merge your changes into {branch}, or "
+                      "switch the clone to the branch you want.")
+        else:
+            if not inst["known"]:
+                self._say("The launcher installed isn't one GitHub has (copied across by hand?), so "
+                          "this can't tell which is newer. The latest changes are listed.")
+            self._say(f"{res['short']} from {res['date']} can be installed: {res['subject']}.")
+            for c in res["commits"]:
+                self._say(f"    {c['short']}  {c['date']}  {c['subject']}")
+        return True
+
+    # ---- install and roll back ----
+    def _install(self):
+        if not self._check():
+            return False
+        res = self.result
+        if res["up_to_date"] or res["older"]:
+            return False
+        code, data = 1, b""
+        try:
+            r = subprocess.run(["git", "-C", str(REPO_DIR), "show", f"{res['target']}:launcher.py"],
+                               capture_output=True, timeout=20, env={**os.environ, **GIT_ENV})
+            code, data = r.returncode, r.stdout
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        if code or not data:
+            self._say("Couldn't read launcher.py from the clone.")
+            return False
+        git("reset", "--hard", "--quiet", res["target"])      # keep the clone on what's installed
+        if not self._put_in_place(data, f"{res['short']} from {res['date']}"):
+            return False
+        with self.lock:
+            self.result = {**res, "up_to_date": True, "commits": []}
+        return True
+
+    def _rollback(self):
+        try:
+            current = git_blob(LAUNCHER_FILE.read_bytes())
+        except OSError:
+            current = None
+        for path in self.backups():
+            data = path.read_bytes()
+            if git_blob(data) != current:
+                self._say(f"Going back to {path.name}.")
+                with self.lock:
+                    self.result = None            # GitHub's version is newer again, or may be
+                return self._put_in_place(data, path.name)
+        self._say("There's no backup that differs from the launcher installed.")
+        return False
+
+    def _put_in_place(self, data, label):
+        new = LAUNCHER_FILE.with_name("launcher.py.new")
+        new.write_bytes(data)
+        try:
+            self._say("Checking it compiles...")
+            try:
+                compile(data, str(new), "exec")
+            except SyntaxError as e:
+                self._say(f"It doesn't compile (line {e.lineno}: {e.msg}). Nothing was changed.")
+                return False
+            self._say("Starting a trial copy on a spare port...")
+            problem = trial_run(new)
+            if problem:
+                self._say(f"The trial copy failed: {problem}. Nothing was changed.")
+                return False
+            self._say("    it served the page and its status.")
+            self._backup()
+            os.replace(new, LAUNCHER_FILE)
+            self._say(f"Installed {label}.")
+            return True
+        finally:
+            try:
+                new.unlink()
+            except OSError:
+                pass
+
+    def _backup(self):
+        """Copy the launcher.py about to be replaced: a dated copy, and launcher.py.bak as before."""
+        try:
+            old = LAUNCHER_FILE.read_bytes()
+        except OSError:
+            return
+        inst = self.installed()
+        BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        name = f"launcher-{stamp}-{inst['short'] if inst['known'] else 'by-hand'}.py"
+        (BACKUP_DIR / name).write_bytes(old)
+        LAUNCHER_FILE.with_name("launcher.py.bak").write_bytes(old)
+        for extra in self.backups()[KEEP_BACKUPS:]:
+            try:
+                extra.unlink()
+            except OSError:
+                pass
+        self._say(f"Backed up the old one as backups/{name}.")
+
+    def _restart(self):
+        time.sleep(1.5)          # long enough for the page to see it's restarting
+        MGR.stop()
+        sys.stdout.flush()
+        sys.stderr.flush()
+        # Same process and arguments as the kiosk's autostart started; the listening socket isn't
+        # inherited, so the new launcher binds the port again straight away.
+        os.execv(sys.executable, [sys.executable, str(LAUNCHER_FILE)])
+
+
+SELF_UPDATE = SelfUpdate()
+
+
+def cli_update(what):
+    """launcher.py --check / --update / --rollback, for SSH. Asks the running launcher to do it, so
+    it restarts itself; if none is running, does it here."""
+    if port_open(PORT):
+        def call(method, path):
+            conn = http.client.HTTPConnection("127.0.0.1", PORT, timeout=10)
+            conn.request(method, path, headers={"Host": f"127.0.0.1:{PORT}", "X-Launcher": "1"})
+            r = conn.getresponse()
+            raw = r.read()
+            conn.close()
+            try:
+                return r.status, json.loads(raw or b"{}")
+            except ValueError:
+                return r.status, {}
+        code, body = call("POST", f"/api/selfupdate/{what}")
+        if code == 404:
+            # The launcher running is from before updates (the first one copied across by hand).
+            print("The launcher running is older and can't update itself, so this does it here.")
+            return cli_here(what)
+        if code != 200:
+            print(body.get("error") or f"The launcher answered {code}.")
+            return 1
+        printed, restarting = 0, False
+        while True:
+            time.sleep(1)
+            try:
+                _, st = call("GET", "/api/selfupdate")
+            except (OSError, ValueError, http.client.HTTPException):
+                if restarting:
+                    break                    # down for its restart
+                continue
+            if restarting and not st.get("restarting"):
+                break                        # already back, as the new launcher
+            lines = (st.get("log") or "").splitlines()
+            for line in lines[printed:]:
+                print(line)
+            printed = len(lines)
+            restarting = bool(st.get("restarting"))
+            if not st.get("busy") and not restarting:
+                return 0 if st.get("ok") or (st.get("result") or {}).get("up_to_date") else 1
+        for _ in range(30):
+            time.sleep(1)
+            if port_open(PORT):
+                inst = SELF_UPDATE.installed()
+                print(f"Running {inst.get('short', 'a launcher copied by hand')}"
+                      f"{' from ' + inst['date'] + ', ' + inst['subject'] if inst.get('known') else ''}.")
+                return 0
+        print("It hasn't come back. Check with: python3 ~/td5-launcher/launcher.py")
+        return 1
+    return cli_here(what)
+
+
+def cli_here(what):
+    """Check, install or roll back in this process, for when no launcher that can do it is running."""
+    ok = SELF_UPDATE._run(what, restart=False)
+    print("\n".join(SELF_UPDATE.lines))
+    if ok and what != "check":
+        print("Now reboot (sudo reboot) to start the new launcher.")
+    return 0 if ok or (SELF_UPDATE.result or {}).get("up_to_date") else 1
 
 
 # --- Brake switch test ------------------------------------------------------------------
@@ -2577,6 +3016,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, health())
         if self.path == "/api/update":
             return self._json(200, UPDATER.state())
+        if self.path == "/api/selfupdate":
+            return self._json(200, SELF_UPDATE.state())
         if self.path == "/api/hotspot":
             return self._json(200, hotspot_details() or {})
         if self.path == "/api/braketest":
@@ -2628,6 +3069,9 @@ class Handler(BaseHTTPRequestHandler):
         if p == "/api/update":
             UPDATER.start()
             return self._json(200, UPDATER.state())
+        if p.startswith("/api/selfupdate/"):
+            SELF_UPDATE.start(p.rsplit("/", 1)[-1])
+            return self._json(200, SELF_UPDATE.state())
         if p.startswith("/api/braketest/read/"):
             return self._json(200, BRAKE.read(p.rsplit("/", 1)[-1]))
         if p == "/api/abscheck":
@@ -2900,6 +3344,10 @@ PAGE_TEMPLATE = r"""<!doctype html>
   .faults.eng li.stored::before { background:var(--amber); }
   .fc-actions { display:flex; gap:10px; }
   .fc-actions .btn { flex:1; min-height:46px; padding:0 12px; }
+  .up-commits { margin:4px 0 0; padding:0; list-style:none; font-size:14px; }
+  .up-commits li { display:grid; grid-template-columns:68px 52px 1fr; gap:6px; padding:2px 0; }
+  .up-commits code, .up-ver code { font-size:13px; }
+  .fc-body pre { max-height:150px; margin-top:6px; font-size:12px; }
 
   /* ---- home: start here, engine ECU, ABS ---- */
   .home3 { flex:1; min-height:0; display:grid; grid-template-columns:1fr 1fr 1fr; gap:16px; }
@@ -3145,7 +3593,7 @@ PAGE_TEMPLATE = r"""<!doctype html>
       <button type="button" class="btn quiet" data-tool="d2">Dashboard</button>
       <button type="button" class="btn quiet" data-tool="openhood">openhood</button>
       <button type="button" class="btn quiet" id="open-net">Network and SSH</button>
-      <button type="button" class="btn quiet" id="update">Update tools</button>
+      <button type="button" class="btn quiet" id="update">Update</button>
     </div>
   </section>
 
@@ -3379,6 +3827,34 @@ PAGE_TEMPLATE = r"""<!doctype html>
     </div>
   </section>
 
+  <section id="updates" class="panel work" hidden>
+    <div class="panel-head">
+      <button type="button" class="btn back">Back</button>
+      <h1>Update</h1>
+      <span></span>
+    </div>
+    <ul class="pre"><li>Home Wi-Fi, not the hotspot</li><li>Nothing using the cable</li><li>The launcher restarts by itself</li></ul>
+    <div class="fc-grid">
+      <div class="card fc">
+        <div class="fc-head"><h2>Launcher, from GitHub</h2><span class="lamp sm" id="up-lamp">Not checked</span></div>
+        <div class="fc-body" id="up-body"></div>
+        <div class="fc-actions">
+          <button type="button" class="btn" id="up-check">Check GitHub</button>
+          <button type="button" class="btn primary" id="up-install" hidden>Install</button>
+          <button type="button" class="btn" id="up-back" hidden>Roll back</button>
+        </div>
+      </div>
+      <div class="card fc">
+        <div class="fc-head"><h2>discovery2-diag and openhood</h2></div>
+        <div class="fc-body">
+          <p class="lead">Moves both to their latest versions.</p>
+          <p class="fine">They aren't pinned, and the launcher's helpers use discovery2-diag's insides: run the tests against a new version on the Mac first (INSTALL.md).</p>
+        </div>
+        <div class="fc-actions"><button type="button" class="btn" id="update-tools">Update tools</button></div>
+      </div>
+    </div>
+  </section>
+
   <section id="message" class="panel center" hidden>
     <h1 id="msg-title"></h1>
     <p class="note" id="msg-text"></p>
@@ -3392,11 +3868,12 @@ const $ = (s) => document.querySelector(s);
 const view = $("#view");
 const NAMES = { d2: "Dashboard", openhood: "openhood" };
 let poll = null, busy = false, lastHealth = null;
+let runId = null;   // the launcher's: a new one means it restarted (an update), so reload
 let liveOn = false;  // the live ABS view has a session open on the Pi
 
 function show(which) {
   for (const id of ["chooser", "gauges", "network", "brake", "abs", "abstool", "abslive", "ecu", "faults", "quick",
-                    "outputs", "bleed", "message"]) $("#" + id).hidden = which !== id;
+                    "outputs", "bleed", "updates", "message"]) $("#" + id).hidden = which !== id;
   // Leaving a bench's screen lets go of its unit (the Pi also does after 20 s unseen).
   if (bench.key && which !== (bench.key === "engine" ? "outputs" : "bleed")) {
     api(`/api/bench/${bench.key}/disconnect`, "POST").catch(() => {});
@@ -3534,6 +4011,8 @@ function chip(id, text, cls) {
 }
 
 function renderHealth(h) {
+  if (runId && h.run && h.run !== runId) return location.reload();
+  runId = runId || h.run;
   lastHealth = h;
   chip("#chip-rec", num(h.recording) ? `Rec ${clock(h.recording)}` : null, "bad");
   chip("#chip-cable", h.cable ? "Cable" : "No cable", h.cable ? "ok" : "");
@@ -3587,18 +4066,86 @@ async function renderNetwork() {
 }
 
 /* ---- update ---- */
+// The launcher updates itself from GitHub (check, install, roll back; the Pi tests a new one
+// before it's put in place, then restarts); discovery2-diag and openhood update as before.
+let upRestart = false;  // seen the launcher restarting: reload the page once it's back
+async function openUpdates() {
+  stopPolling(); show("updates");
+  try { renderUpdates(await api("/api/selfupdate")); } catch (e) {}
+}
+const UP_BUSY = { check: "Checking", install: "Installing", rollback: "Rolling back" };
+function renderUpdates(st) {
+  const lamp = $("#up-lamp"), body = $("#up-body"), res = st.result;
+  // The end of the log is what matters (how it ended); the box shows only what fits.
+  const log = st.log ? `<pre>${esc(st.log.split("\n").slice(st.busy ? -8 : -5).join("\n"))}</pre>` : "";
+  const busy = !!st.busy || !!st.restarting;
+  $("#up-check").disabled = busy || !st.set_up;
+  $("#up-install").hidden = busy || !res || res.up_to_date || res.older || !st.set_up;
+  $("#up-back").hidden = busy || !st.backups;
+  if (st.restarting) {
+    setLamp(lamp, ["check", "Restarting"], "sm");
+    body.innerHTML = `<p class="lead">Restarting with the new version. This page reloads by itself.</p>${log}`;
+    return;
+  }
+  if (st.busy) {
+    setLamp(lamp, ["", UP_BUSY[st.busy] || "Working"], "sm");
+    body.innerHTML = `<p class="lead">${UP_BUSY[st.busy] || "Working"}…</p>${log}`;
+    return;
+  }
+  const inst = st.installed || {};
+  const ver = inst.known
+    ? `<code>${esc(inst.short)}</code> from ${esc(inst.date)}: ${esc(inst.subject)}`
+    : inst.missing ? "No launcher.py in ~/td5-launcher."
+    : !st.set_up ? "Not known until updates are set up."
+    : "A copy put there by hand, not a version GitHub has.";
+  const parts = [`<p class="up-ver"><b>Installed:</b> ${ver}</p>`];
+  if (!st.set_up) {
+    setLamp(lamp, ["", "Not set up"], "sm");
+    parts.push(`<p class="fine">Not set up yet. Run td5-setup.sh once: it gives the Pi a read-only key to the repo and makes the clone (INSTALL.md, Updating the launcher).</p>`);
+  } else {
+    parts.push(`<p class="fine">Follows <b>${esc(st.branch || "?")}</b> on GitHub.${st.backups ? ` ${st.backups} backup${st.backups > 1 ? "s" : ""} kept for Roll back.` : ""}</p>`);
+    if (!res) setLamp(lamp, ["", "Not checked"], "sm");
+    else if (res.up_to_date) setLamp(lamp, ["pass", "Up to date"], "sm");
+    else if (res.older) setLamp(lamp, ["", "Nothing newer"], "sm");
+    else setLamp(lamp, ["check", "Update ready"], "sm");
+    if (res && !res.up_to_date && !res.older) {
+      parts.push(`<h3>On GitHub: <code>${esc(res.short)}</code> from ${esc(res.date)}</h3>`);
+      parts.push(`<ul class="up-commits">${res.commits.map((c) =>
+        `<li><code>${esc(c.short)}</code><span>${esc(c.date)}</span><span>${esc(c.subject)}</span></li>`).join("")}</ul>`);
+    }
+  }
+  if (st.ok === false || (res && res.older) || (st.last && st.last !== "check")) parts.push(log);
+  if (!st.runs_installed) parts.push(`<p class="fine">This launcher isn't the one in ~/td5-launcher, so it won't restart itself after an install.</p>`);
+  body.innerHTML = parts.join("");
+}
+async function upRun(what) {
+  stopPolling(); upRestart = false;
+  try { renderUpdates(await api(`/api/selfupdate/${what}`, "POST")); }
+  catch (e) { return message("Couldn't start that", e.message, e.log, openUpdates); }
+  poll = setInterval(upTick, 1000);
+}
+async function upTick() {
+  let st;
+  try { st = await api("/api/selfupdate"); } catch (e) { return; }   // down while it restarts
+  if (upRestart && !st.restarting) { stopPolling(); return location.reload(); }
+  if (st.restarting) upRestart = true;
+  renderUpdates(st);
+  if (!st.busy && !st.restarting) stopPolling();
+}
+
 async function runUpdate() {
   stopPolling();
   try { await api("/api/update", "POST"); }
-  catch (e) { return message("Couldn't start the update", e.message); }
+  catch (e) { return message("Couldn't start the update", e.message, "", openUpdates); }
   setActive(null); clearView();
   const tick = async () => {
     let u;
     try { u = await api("/api/update"); } catch (e) { return; }
-    if (u.running) return message("Updating tools…", "This needs the internet and can take a few minutes.", u.log);
+    if (u.running) return message("Updating tools…", "This needs the internet and can take a few minutes.", u.log, openUpdates);
     stopPolling();
     message(u.ok ? "Tools updated" : "The update didn't finish",
-            u.ok ? "Both tools are on their latest versions." : "Check the Pi is online, then try again.", u.log);
+            u.ok ? "Both tools are on their latest versions." : "Check the Pi is online, then try again.", u.log,
+            openUpdates);
   };
   await tick();
   poll = setInterval(tick, 1000);
@@ -4917,7 +5464,11 @@ $("#stop").addEventListener("click", async () => {
   try { await api("/api/stop", "POST"); } catch (e) {}
   setActive(null); clearView(); goHome();
 });
-$("#update").addEventListener("click", runUpdate);
+$("#update").addEventListener("click", openUpdates);
+$("#update-tools").addEventListener("click", runUpdate);
+$("#up-check").addEventListener("click", () => upRun("check"));
+$("#up-install").addEventListener("click", () => upRun("install"));
+$("#up-back").addEventListener("click", () => upRun("rollback"));
 $("#open-faults").addEventListener("click", openFaults);
 $("#open-brake").addEventListener("click", openBrake);
 $("#open-abs").addEventListener("click", openAbs);
@@ -5897,4 +6448,6 @@ def main():
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] in (["--check"], ["--update"], ["--rollback"]):
+        sys.exit(cli_update({"--check": "check", "--update": "install", "--rollback": "rollback"}[sys.argv[1]]))
     main()
