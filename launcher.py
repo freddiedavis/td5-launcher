@@ -1751,14 +1751,17 @@ PLAUSIBLE = {"rpm": (0, 6000), "speed": (0, 200), "battery": (6, 17), "coolant":
              "airTemp": (-40, 100), "fuelTemp": (-40, 130), "boost": (-0.5, 3.0), "maf": (0, 1000),
              "ambientKpa": (50, 115), "pedal": (0, 5.5), "pedal2": (0, 5.5), "pedal3": (0, 5.5),
              "pedalSupply": (3, 6), "idleError": (-1500, 1500), "fuel": (0, 120),
-             "brake": (0, 1), "clutch": (0, 1),
+             "brake": (0, 1), "clutch": (0, 1), "mapKpa": (40, 400), "mafVolts": (0, 5.5), "wastegate": (0, 100),
              **{f"balance{n}": (-200, 200) for n in range(1, 6)}}
 
 # Columns of a drive recording, in order (speed in km/h as the ECU gives it).
 RECORD_KEYS = ["rpm", "speed", "boost", "coolant", "fuelTemp", "airTemp", "maf", "fuel", "battery",
                "pedal", "pedal2", "pedal3", "pedalSupply", "idleError",
-               "balance1", "balance2", "balance3", "balance4", "balance5", "ambientKpa", "brake", "clutch"]
+               "balance1", "balance2", "balance3", "balance4", "balance5", "ambientKpa", "brake", "clutch",
+               "mapKpa", "mafVolts", "wastegate"]
 RX_PEDAL = re.compile(r"<- ((?:[0-9A-F]{2} )*?)61 1B ((?:[0-9A-F]{2} ?)+)")
+RX_MANIFOLD = re.compile(r"<- (?:[0-9A-F]{2} )*?61 1C ((?:[0-9A-F]{2} ?)+)")
+RX_FUELLING = re.compile(r"<- (?:[0-9A-F]{2} )*?61 1D ((?:[0-9A-F]{2} ?)+)")
 
 
 class GaugeFeed:
@@ -1913,6 +1916,36 @@ class GaugeFeed:
                 self.dropped += 1
         return out
 
+    def _raw_values(self, line):
+        """Values openhood reads but doesn't name, taken from its raw answers: the pedal tracks
+        (61 1B), and from 61 1C and 61 1D the manifold's absolute pressure, the MAF sensor's
+        voltage and the wastegate control. No extra requests: openhood asks for all three."""
+        return self._pedal_tracks(line) or self._manifold(line) or self._fuelling(line)
+
+    def _manifold(self, line):
+        """61 1C: 16-bit words, manifold pressure in 0.01 kPa at data offset 0 (openhood and
+        discovery2-diag agree, and it reads the outside air pressure with the engine off) and the
+        MAF sensor in mV at offset 6. discovery2-diag has the voltage only as a candidate; on Fred's
+        truck it went with the air mass: 0.06 V with the key on, 1.75 to 2.0 V at idle."""
+        m = RX_MANIFOLD.search(line)
+        data = bytes.fromhex(m.group(1))[:-1] if m else b""
+        if len(data) < 8:
+            return {}
+        word = lambda i: int.from_bytes(data[i:i + 2], "big")
+        return self._clean({"mapKpa": word(0) / 100, "mafVolts": word(6) / 1000})
+
+    def _fuelling(self, line):
+        """61 1D: the wastegate control, data offset 17, 0 to 255 for 0 to 100 % (a discovery2-diag
+        candidate, not confirmed: Fred's truck has only been logged at idle, where it drifted from
+        16 % to 8 % as the engine warmed). discovery2-diag's EGR at offset 15 is left out: on the
+        truck, offsets 14 and 15 repeat the injected fuel (offset 6) in 197 of 198 answers, so
+        it's a fuel figure, not the EGR valve."""
+        m = RX_FUELLING.search(line)
+        data = bytes.fromhex(m.group(1))[:-1] if m else b""
+        if len(data) < 18:
+            return {}
+        return self._clean({"wastegate": round(data[17] * 100 / 255, 1)})
+
     def _pedal_tracks(self, line):
         """The accelerator pedal tracks, from the raw 61 1B answer openhood logs. openhood names
         only track 1 and the supply; the tracks are 16-bit mV at data offsets 0, 2 and 4
@@ -1947,7 +1980,7 @@ class GaugeFeed:
                 self.unavailable = list(st.get("unavailable") or [])
                 self.values = self._clean(st.get("values"))
                 for line in e.get("traffic") or []:
-                    self.values.update(self._pedal_tracks(line))
+                    self.values.update(self._raw_values(line))
                 self.faults = None if st.get("faults") is None else len(st["faults"])
                 self.updated = time.monotonic() if self.values else None
             elif kind == "values":
@@ -1956,7 +1989,7 @@ class GaugeFeed:
                 if self.rec:
                     self._write_row_locked()
             elif kind == "traffic":
-                self.values.update(self._pedal_tracks(e.get("line") or ""))
+                self.values.update(self._raw_values(e.get("line") or ""))
             elif kind == "faults":
                 self.faults = None if e.get("faults") is None else len(e["faults"])
 
@@ -4097,7 +4130,7 @@ PAGE_TEMPLATE = r"""<!doctype html>
   .track .bar i { display:block; height:100%; width:0; background:var(--bronze); border-radius:9px; transition:width .25s ease-out; }
   .track .v { font-size:18px; font-weight:800; text-align:right; font-variant-numeric:tabular-nums; }
   .track.warn .v { color:var(--amber-ink); }
-  .ec-tiles { display:grid; grid-template-columns:repeat(4, 1fr); gap:8px; }
+  .ec-tiles { display:grid; grid-template-columns:repeat(5, 1fr); gap:8px; }
   .ec-tiles .g-tile .v { font-size:24px; }
   .ec-tiles .wide2 { grid-column:span 2; }
   .linkbtn { float:right; min-height:30px; padding:0 10px; border:2px solid var(--rivet); border-radius:8px;
@@ -4352,10 +4385,11 @@ PAGE_TEMPLATE = r"""<!doctype html>
       <div class="ec-tiles">
         <div class="g-tile" id="e-idle"><span class="k">Idle speed error</span><span class="v">-</span><span class="u">rpm</span><small class="s">Near 0 at a warm idle</small></div>
         <div class="g-tile wide2" id="e-fuelcool"><span class="k">Fuel temp against coolant</span><span class="v">-</span><small class="s"></small></div>
-        <div class="g-tile" id="e-peaks"><button type="button" class="linkbtn" id="peak-reset">Reset</button><span class="k">Peaks</span><span class="v">-</span><small class="s"></small></div>
-        <div class="g-tile" id="e-maf"><span class="k">Air mass</span><span class="v">-</span><span class="u">kg/h</span></div>
+        <div class="g-tile wide2" id="e-peaks"><button type="button" class="linkbtn" id="peak-reset">Reset</button><span class="k">Peaks</span><span class="v">-</span><small class="s"></small></div>
+        <div class="g-tile" id="e-maf"><span class="k">Air mass</span><span class="v">-</span><span class="u">kg/h</span><small class="s"></small></div>
         <div class="g-tile" id="e-fuel"><span class="k">Fuel injected</span><span class="v">-</span><span class="u">mg</span><small class="s">Per stroke, per cylinder</small></div>
-        <div class="g-tile" id="e-amb"><span class="k">Air pressure</span><span class="v">-</span><span class="u">kPa</span></div>
+        <div class="g-tile" id="e-map"><span class="k">Manifold pressure</span><span class="v">-</span><span class="u">kPa</span><small class="s"></small></div>
+        <div class="g-tile" id="e-wg"><span class="k">Wastegate control</span><span class="v">-</span><span class="u">%</span><small class="s">Unconfirmed: check it on a drive</small></div>
         <div class="g-tile" id="e-dropped"><span class="k">Glitches ignored</span><span class="v">0</span><small class="s">Impossible readings from the cable</small></div>
       </div>
     </div>
@@ -5579,9 +5613,12 @@ function renderCheck(v, dropped) {
   setTile("#e-fuelcool", fc, { small: fcSmall, warn: fcWarn });
   setTile("#e-peaks", sess.rpmPeak ? `${Math.round(sess.rpmPeak).toLocaleString("en-GB")} rpm` : "-",
           { small: num(sess.boostPeak) && sess.boostPeak > -1 ? `${sess.boostPeak.toFixed(2)} bar boost` : "" });
-  setTile("#e-maf", num(v.maf) ? v.maf.toFixed(0) : "-");
+  setTile("#e-maf", num(v.maf) ? v.maf.toFixed(0) : "-",
+          { small: num(v.mafVolts) ? `Sensor ${v.mafVolts.toFixed(2)} V (unconfirmed)` : "" });
   setTile("#e-fuel", num(v.fuel) ? v.fuel.toFixed(1) : "-");
-  setTile("#e-amb", num(v.ambientKpa) ? v.ambientKpa.toFixed(0) : "-");
+  setTile("#e-map", num(v.mapKpa) ? v.mapKpa.toFixed(0) : "-",
+          { small: num(v.ambientKpa) ? `Outside air ${v.ambientKpa.toFixed(0)} kPa` : "" });
+  setTile("#e-wg", num(v.wastegate) ? v.wastegate.toFixed(0) : "-");
   setTile("#e-dropped", String(dropped || 0), { warn: dropped > 20 });
 }
 

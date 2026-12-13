@@ -112,6 +112,48 @@ def test_pedal_tracks_drop_impossible_readings(feed):
     assert feed.dropped == 1
 
 
+# --- _manifold and _fuelling: the other raw answers openhood reads ---------------------------
+# Answers from Fred's truck, 10 Dec 2026 (reference/truck-2026-12-12/discovery2-diag-logs).
+
+def test_manifold_with_the_key_on(feed):
+    out = feed._raw_values("1.0 <- 0A 61 1C 26 9A 26 C5 00 2E 00 3B 9B")     # raw-td5-20261210-171333.log
+    assert out == {"mapKpa": 98.82, "mafVolts": 0.059}                         # outside air pressure, engine off
+
+
+def test_manifold_at_idle(feed):
+    out = feed._raw_values("1.0 <- 0A 61 1C 26 42 26 6D 02 45 07 CE 9E")     # 829 rpm, 58.1 kg/h
+    assert out == {"mapKpa": 97.94, "mafVolts": 1.998}
+
+
+def test_fuelling_wastegate_at_idle(feed):
+    out = feed._raw_values("1.0 <- 14 61 1D FE 0C 11 4E 18 53 05 4B 06 5F 0C 94 0B 45 05 4B 00 20 7B")
+    assert out == {"wastegate": 12.5}                                          # 0x20 of 255
+
+
+def test_no_egr_value_from_the_fuel_figure(feed):
+    # Offsets 14 and 15 repeat the injected fuel (05 4B at offset 6), so byte 15 isn't the EGR valve
+    out = feed._raw_values("1.0 <- 14 61 1D FE 0C 11 4E 18 53 05 4B 06 5F 0C 94 0B 45 05 4B 00 20 7B")
+    assert set(out) == {"wastegate"}
+
+
+def test_short_or_other_answers_give_nothing(feed):
+    assert feed._raw_values("1.0 -> 82 13 F1 21 1C C3") == {}
+    assert feed._raw_values("1.0 <- 06 61 1C 26 9A 26 00") == {}              # too short
+    assert feed._raw_values("1.0 <- 0A 61 1D FE 0C 11 4E 18 53 05 00") == {}   # too short for offset 17
+    assert feed._raw_values("1.0 <- 0A 61 09 03 3D 00") == {}
+
+
+def test_impossible_manifold_readings_are_dropped(feed):
+    out = feed._raw_values("1.0 <- 0A 61 1C B0 04 26 6D 02 45 07 CE 00")      # 450 kPa: a glitch
+    assert "mapKpa" not in out and out["mafVolts"] == 1.998
+    assert feed.dropped == 1
+
+
+def test_recordings_have_the_new_columns_at_the_end(launcher):
+    assert launcher.RECORD_KEYS[-3:] == ["mapKpa", "mafVolts", "wastegate"]
+    assert all(k in launcher.PLAUSIBLE for k in launcher.RECORD_KEYS)
+
+
 def test_gauge_values_glitches_are_dropped_and_counted(feed):
     assert feed._clean({"coolant": 429.0, "rpm": 780, "brake": True, "battery": 13.9}) == {
         "rpm": 780, "battery": 13.9}

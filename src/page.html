@@ -396,7 +396,7 @@
   .track .bar i { display:block; height:100%; width:0; background:var(--bronze); border-radius:9px; transition:width .25s ease-out; }
   .track .v { font-size:18px; font-weight:800; text-align:right; font-variant-numeric:tabular-nums; }
   .track.warn .v { color:var(--amber-ink); }
-  .ec-tiles { display:grid; grid-template-columns:repeat(4, 1fr); gap:8px; }
+  .ec-tiles { display:grid; grid-template-columns:repeat(5, 1fr); gap:8px; }
   .ec-tiles .g-tile .v { font-size:24px; }
   .ec-tiles .wide2 { grid-column:span 2; }
   .linkbtn { float:right; min-height:30px; padding:0 10px; border:2px solid var(--rivet); border-radius:8px;
@@ -651,10 +651,11 @@
       <div class="ec-tiles">
         <div class="g-tile" id="e-idle"><span class="k">Idle speed error</span><span class="v">-</span><span class="u">rpm</span><small class="s">Near 0 at a warm idle</small></div>
         <div class="g-tile wide2" id="e-fuelcool"><span class="k">Fuel temp against coolant</span><span class="v">-</span><small class="s"></small></div>
-        <div class="g-tile" id="e-peaks"><button type="button" class="linkbtn" id="peak-reset">Reset</button><span class="k">Peaks</span><span class="v">-</span><small class="s"></small></div>
-        <div class="g-tile" id="e-maf"><span class="k">Air mass</span><span class="v">-</span><span class="u">kg/h</span></div>
+        <div class="g-tile wide2" id="e-peaks"><button type="button" class="linkbtn" id="peak-reset">Reset</button><span class="k">Peaks</span><span class="v">-</span><small class="s"></small></div>
+        <div class="g-tile" id="e-maf"><span class="k">Air mass</span><span class="v">-</span><span class="u">kg/h</span><small class="s"></small></div>
         <div class="g-tile" id="e-fuel"><span class="k">Fuel injected</span><span class="v">-</span><span class="u">mg</span><small class="s">Per stroke, per cylinder</small></div>
-        <div class="g-tile" id="e-amb"><span class="k">Air pressure</span><span class="v">-</span><span class="u">kPa</span></div>
+        <div class="g-tile" id="e-map"><span class="k">Manifold pressure</span><span class="v">-</span><span class="u">kPa</span><small class="s"></small></div>
+        <div class="g-tile" id="e-wg"><span class="k">Wastegate control</span><span class="v">-</span><span class="u">%</span><small class="s">Unconfirmed: check it on a drive</small></div>
         <div class="g-tile" id="e-dropped"><span class="k">Glitches ignored</span><span class="v">0</span><small class="s">Impossible readings from the cable</small></div>
       </div>
     </div>
@@ -1878,9 +1879,12 @@ function renderCheck(v, dropped) {
   setTile("#e-fuelcool", fc, { small: fcSmall, warn: fcWarn });
   setTile("#e-peaks", sess.rpmPeak ? `${Math.round(sess.rpmPeak).toLocaleString("en-GB")} rpm` : "-",
           { small: num(sess.boostPeak) && sess.boostPeak > -1 ? `${sess.boostPeak.toFixed(2)} bar boost` : "" });
-  setTile("#e-maf", num(v.maf) ? v.maf.toFixed(0) : "-");
+  setTile("#e-maf", num(v.maf) ? v.maf.toFixed(0) : "-",
+          { small: num(v.mafVolts) ? `Sensor ${v.mafVolts.toFixed(2)} V (unconfirmed)` : "" });
   setTile("#e-fuel", num(v.fuel) ? v.fuel.toFixed(1) : "-");
-  setTile("#e-amb", num(v.ambientKpa) ? v.ambientKpa.toFixed(0) : "-");
+  setTile("#e-map", num(v.mapKpa) ? v.mapKpa.toFixed(0) : "-",
+          { small: num(v.ambientKpa) ? `Outside air ${v.ambientKpa.toFixed(0)} kPa` : "" });
+  setTile("#e-wg", num(v.wastegate) ? v.wastegate.toFixed(0) : "-");
   setTile("#e-dropped", String(dropped || 0), { warn: dropped > 20 });
 }
 

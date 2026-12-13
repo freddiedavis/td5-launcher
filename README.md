@@ -24,8 +24,9 @@ Home has Quick check, Fault codes and History first, then a column for each unit
   once and it goes on every report. **Storage** shows what the history, recorded drives and tool
   logs take up, and deletes them after a confirm.
 - **Gauges:** rev counter, boost, coolant, battery, road speed and more, live from the engine ECU
-  through openhood. An engine check page shows injector balance and the accelerator pedal tracks.
-  **Record** saves a drive to CSV.
+  through openhood. An engine check page shows injector balance, the accelerator pedal tracks,
+  manifold pressure, air mass, fuel injected and the wastegate control. **Record** saves a drive
+  to CSV.
 - **Output tests:** connect once, then fuel pump, glow plugs, warning lamp, rev counter, temp gauge
   and an injector click for each cylinder, with the engine stopped. The battery is watched while
   each runs, so a glow plug or fuel pump that draws nothing shows up.
