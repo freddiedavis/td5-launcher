@@ -1,6 +1,6 @@
 #!/bin/sh
 # Run the launcher on a dev machine with fake system tools, a fake openhood and a simulated
-# Wabco ABS unit built from Fred's truck's real answers (12 Dec 2026). Never use this on the Pi.
+# Wabco ABS unit and Td5 engine ECU built from Fred's truck's real answers. Never use this on the Pi.
 #   tools/run-dev.sh [normal|refuse|moving|wiggle|silent]     then open http://127.0.0.1:8000/
 set -e
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -17,6 +17,7 @@ rm -rf "$DEV/discovery2-diag/src/serial"
 cp -r "$ROOT/test/fakes/serial-wabco/serial" "$DEV/discovery2-diag/src/"
 export FAKE_WABCO_MODE="${1:-normal}" FAKE_WABCO_STATE="$ROOT/test/state/wabco.json"
 export FAKE_SERIAL_LOG="$ROOT/test/state/serial.log" TD5_TEST_STATE="$ROOT/test/state"
+export FAKE_TD5_SERIAL="$ROOT/test/fakes/serial-td5/serial/__init__.py"   # the engine ECU on the same line
 export TD5_CABLE=/dev/null TD5_BACKLIGHT_GLOB="$ROOT/test/bl/*" HOME="$DEV"
 export PATH="$ROOT/test/fakes/bin:$PATH"
 cd "$ROOT"

@@ -1,8 +1,8 @@
 # Td5 launcher
 
-A touch screen diagnostic launcher for a 1999 Land Rover Defender Td5. It runs on a Raspberry Pi
-behind the dash, talks to the truck through a KKL cable on the diagnostic socket, and shows live
-engine data, fault codes and a few checks on the Pi's 7" screen.
+A touch screen diagnostic tool for a 1999 Land Rover Defender Td5. It runs on a Raspberry Pi behind
+the dash and talks to the truck through a KKL cable on the diagnostic socket. On the Pi's 7" screen
+it reads and clears fault codes, runs a few checks and shows live engine data.
 
 ![Home screen](docs/screens/home.png)
 
@@ -10,6 +10,9 @@ engine data, fault codes and a few checks on the Pi's 7" screen.
 
 ## What it does
 
+- **Fault codes:** reads the engine ECU's and the ABS unit's faults side by side, current and
+  stored, and clears either one after a confirm. A clear reads the codes before and after, so you
+  see what went and what came straight back. **Read both** reads the engine, then the ABS.
 - **Gauges:** rev counter, boost, coolant, battery, road speed and more, live from the engine ECU
   through openhood. An engine check page shows injector balance and the accelerator pedal tracks.
   **Record** saves a drive to CSV.
@@ -22,16 +25,17 @@ engine data, fault codes and a few checks on the Pi's 7" screen.
 - **Network and SSH:** the Pi's address, the SSH command and the fallback hotspot's details.
 - **Update tools:** pulls the latest discovery2-diag and openhood.
 
-| Gauges | ABS check |
+| Fault codes | Gauges |
 |---|---|
-| ![Gauges](docs/screens/gauges-driving.png) | ![ABS check](docs/screens/abs-result.png) |
+| ![Fault codes](docs/screens/faults-engine-read.png) | ![Gauges](docs/screens/gauges-driving.png) |
 
 ## Safety
 
 The rule is that nothing may brick or change the engine ECU. In short:
 
-- **Engine ECU: read-only, always.** Only the requests a read needs (wake-up, session, seed and key,
-  identification and local identifier reads) are allowed. No fault clears, routines, output tests,
+- **Engine ECU: reads, plus the fault clear.** The requests a read needs (wake-up, session, seed
+  and key, identification and local identifier reads), and one write: the fault clear, `31 DD` and
+  18 zero bytes, only from the Fault codes screen after a confirm. No other routines, output tests,
   memory access or programming.
 - **ABS unit: two writes only,** each behind a confirm screen and each allowed only in its own mode:
   clear codes (`14 FF FF`) and a pump run (`31 25 08 FA`, and only when all four wheels read still).
@@ -48,7 +52,7 @@ The full rules, what's known about the truck and the open work are in [CLAUDE.md
  Chromium kiosk ──> launcher.py (127.0.0.1:8000)
                       ├── openhood watch         (127.0.0.1:4848, read-only engine data)
                       ├── discovery2-diag Dashboard (127.0.0.1:8080)
-                      └── guarded helpers        (brake test, ECU info, ABS check and tools)
+                      └── guarded helpers        (fault codes, brake test, ECU info, ABS check and tools)
                                 │
                           KKL cable, K-line (pin 7)
                            ├── engine ECU (0x13)
@@ -76,8 +80,8 @@ Needs Python 3 and git. Nothing in this section runs on the Pi.
 tools/run-dev.sh            # then open http://127.0.0.1:8000/ in a 1000x600 window
 ```
 
-The first run clones discovery2-diag into `test/devhome` and puts a simulated K-line with an ABS
-unit in front of it, built from the truck's real answers. Other modes: `refuse`, `moving`,
+The first run clones discovery2-diag into `test/devhome` and puts a simulated K-line with the ABS
+unit and the engine ECU in front of it, built from the truck's real answers. Other modes: `refuse`, `moving`,
 `wiggle` and `silent`. Files in `test/state` steer the fakes; see CLAUDE.md.
 
 The page source is `src/page.html`. After editing it, copy it into `launcher.py`:
@@ -94,12 +98,12 @@ python3 -m pytest
 ```
 
 Run `tools/run-dev.sh` once first so discovery2-diag is in `test/devhome`, or point `TD5_D2_DIR` at
-a checkout. The suite takes about 90 s.
+a checkout. The suite takes about 2.5 minutes, half of it the screens.
 
 - **Guard tests** (`tests/test_guards.py`) start each helper through the launcher against a fake
   serial port that records every write, then try every forbidden request by every route to the port.
   What reaches the port is checked against `tests/kline_spec.py`, written from the safety rules.
-  The `xfail` tests are real gaps that are still open, listed in CLAUDE.md.
+  Every route has to be blocked before the port.
 - **The rest:** decoders, the cable lock and quiet-line timing, the web checks, the page staying in
   sync with `src/`, and no em dashes in the UI.
 - **Screens** (`tests/test_screens.py`): Playwright at 1000x600 over every screen, checking nothing

@@ -22,7 +22,8 @@ network, and shuts down from a button.
 In Raspberry Pi Imager, pick Raspberry Pi OS (64-bit) with the desktop, then in the OS
 customisation settings:
 
-- Hostname `MA` and user `musicassistant`. Nothing depends on these names, but the docs use them.
+- Hostname `td5-diagnostic` and user `td5`. Nothing in the launcher depends on these names, but
+  the docs use them.
 - Your home Wi-Fi, so the first boot is online.
 - Wireless LAN country GB, and SSH switched on.
 
@@ -30,7 +31,7 @@ Boot it and SSH in. The examples below use the Pi's home Wi-Fi address; on the h
 10.42.0.1.
 
 ```bash
-ssh musicassistant@10.12.0.24
+ssh td5@10.12.0.24
 ```
 
 Check you're in the `dialout` group, which owns the cable's serial port. The first user on Pi OS
@@ -60,8 +61,8 @@ CLAUDE.md.
 From the Mac, in this repo:
 
 ```bash
-ssh musicassistant@10.12.0.24 'mkdir -p ~/td5-launcher'
-scp launcher.py td5-setup.sh musicassistant@10.12.0.24:~/td5-launcher/
+ssh td5@10.12.0.24 'mkdir -p ~/td5-launcher'
+scp launcher.py td5-setup.sh td5@10.12.0.24:~/td5-launcher/
 ```
 
 Only `launcher.py` is needed at run time. Everything else in the repo stays on the Mac.
@@ -133,7 +134,7 @@ To check the hotspot, boot it away from your home Wi-Fi. `Td5-Pi` appears about 
 boot. Join it from the Mac and SSH in:
 
 ```bash
-ssh musicassistant@10.42.0.1
+ssh td5@10.42.0.1
 ```
 
 On the hotspot the Pi has no time source, so the clock and log timestamps can be days out until it's
@@ -167,9 +168,9 @@ python3 -m pytest
 copy the new one and reboot:
 
 ```bash
-ssh musicassistant@10.42.0.1 'cp ~/td5-launcher/launcher.py ~/td5-launcher/launcher.py.bak'
-scp launcher.py musicassistant@10.42.0.1:~/td5-launcher/
-ssh -t musicassistant@10.42.0.1 sudo reboot
+ssh td5@10.42.0.1 'cp ~/td5-launcher/launcher.py ~/td5-launcher/launcher.py.bak'
+scp launcher.py td5@10.42.0.1:~/td5-launcher/
+ssh -t td5@10.42.0.1 sudo reboot
 ```
 
 Use 10.12.0.24 instead of 10.42.0.1 when the Pi is on home Wi-Fi. Each deploy overwrites
@@ -178,8 +179,8 @@ Use 10.12.0.24 instead of 10.42.0.1 when the Pi is on home Wi-Fi. Each deploy ov
 To roll back:
 
 ```bash
-ssh musicassistant@10.42.0.1 'cp ~/td5-launcher/launcher.py.bak ~/td5-launcher/launcher.py'
-ssh -t musicassistant@10.42.0.1 sudo reboot
+ssh td5@10.42.0.1 'cp ~/td5-launcher/launcher.py.bak ~/td5-launcher/launcher.py'
+ssh -t td5@10.42.0.1 sudo reboot
 ```
 
 ## Updating discovery2-diag and openhood
@@ -195,6 +196,66 @@ can run the tests against the new version on the Mac:
 git -C test/devhome/discovery2-diag pull
 python3 -m pytest
 ```
+
+## Renaming the Pi from MA / musicassistant
+
+The Pi in the truck was set up as hostname `MA`, user `musicassistant`. There are two ways to move it
+to `td5-diagnostic` / `td5`.
+
+**A fresh card (simplest).** Follow this guide on a new card, then copy across anything you want to
+keep: `~/td5-logs`, `~/td5-launcher/ecu-info.json` and, to keep the same hotspot password,
+`~/td5-launcher/hotspot.txt` (copy it before running the setup script). The old card stays as it is,
+so going back is a card swap.
+
+**In place.** Do this at home on Wi-Fi, with the Pi's screen to hand. You can't rename a user while
+it's logged in, and the desktop logs `musicassistant` in automatically, so the rename runs from a
+temporary admin account.
+
+1. As `musicassistant`, make the temporary account:
+
+   ```bash
+   sudo adduser tmpadmin
+   sudo usermod -aG sudo tmpadmin
+   ```
+
+2. Log out, SSH back in as `tmpadmin`, stop the desktop and rename the user and its group:
+
+   ```bash
+   sudo systemctl stop lightdm
+   sudo loginctl terminate-user musicassistant
+   sudo pkill -u musicassistant
+   sudo usermod -l td5 -d /home/td5 -m musicassistant
+   sudo groupmod -n td5 musicassistant
+   ```
+
+3. Find the settings that still name the old user. Expect the desktop's autologin
+   (`/etc/lightdm/lightdm.conf`) and the passwordless sudo rule in `/etc/sudoers.d/`:
+
+   ```bash
+   sudo grep -rl musicassistant /etc /home/td5/.config 2>/dev/null
+   ```
+
+   Change `musicassistant` to `td5` in each file it lists, with `sudo sed -i 's/musicassistant/td5/g' <file>`.
+   After touching anything in `/etc/sudoers.d/`, check it with `sudo visudo -c`.
+
+4. Chromium refuses to open a profile last used under another hostname, which would stop the kiosk.
+   Clear its lock, then set the hostname and reboot:
+
+   ```bash
+   sudo rm -f /home/td5/.config/chromium/Singleton*
+   sudo raspi-config nonint do_hostname td5-diagnostic
+   sudo reboot
+   ```
+
+5. Check the launcher comes up on the screen, then SSH in as `td5` and remove the temporary account:
+
+   ```bash
+   ssh td5@10.12.0.24
+   sudo deluser --remove-home tmpadmin
+   ```
+
+The setup script, the services it installed and the launcher all work out the user and home directory
+when they run, so nothing else needs changing.
 
 ## Troubleshooting
 
@@ -257,7 +318,7 @@ on 127.0.0.1, so to see the page from the Mac, use an SSH tunnel and open http:/
 there. Keep it on port 8000: the launcher refuses any other Host header.
 
 ```bash
-ssh -L 8000:127.0.0.1:8000 musicassistant@10.42.0.1
+ssh -L 8000:127.0.0.1:8000 td5@10.42.0.1
 ```
 
 ## Logs on the Pi

@@ -50,6 +50,7 @@ def dev_launcher(tmp_path_factory, d2_copy):
            "TD5_BACKLIGHT_GLOB": str(home / "bl" / "*"), "TD5_TEST_STATE": str(state),
            "FAKE_SERIAL_LOG": str(state / "serial.log"), "FAKE_WABCO_MODE": "normal",
            "FAKE_WABCO_STATE": str(state / "wabco.json"),
+           "FAKE_TD5_SERIAL": str(FAKES / "serial-td5" / "serial" / "__init__.py"),
            "PATH": f"{FAKES / 'bin'}{os.pathsep}{os.environ['PATH']}"}
     for k in ("TD5_ATTACK_PLAN", "TD5_ATTACK_LOG"):
         env.pop(k, None)
@@ -79,6 +80,7 @@ def page(dev_launcher):
         pg.errors = []
         pg.on("pageerror", lambda e: pg.errors.append(f"page error: {e}"))
         pg.on("console", lambda m: m.type == "error" and pg.errors.append(f"console: {m.text}"))
+        pg.on("response", lambda r: r.status >= 400 and pg.errors.append(f"{r.status} {r.url}"))
         pg.goto(BASE + "/")
         pg.wait_for_timeout(1500)
         yield pg
@@ -153,12 +155,53 @@ def pump_result(page):
     page.wait_for_timeout(1500)
 
 
+def faults_start(page): go_home(page); page.click("#open-faults")
+def faults_engine_confirm(page): faults_start(page); page.click("[data-fc='engine-ask']")
+
+
+def faults_engine_read(page):
+    faults_start(page)
+    page.click("[data-fc='engine-read']")
+    wait_api(page, "/api/enginefaults", lambda st: not st["running"])
+    page.wait_for_timeout(1500)
+
+
+def faults_engine_cleared(page):
+    faults_engine_confirm(page)
+    page.click("[data-fc='engine-clear']")
+    wait_api(page, "/api/enginefaults", lambda st: not st["running"])
+    page.wait_for_timeout(1500)
+
+
+def faults_abs_cleared(page):
+    faults_start(page)
+    page.click("[data-fc='abs-ask']")
+    page.click("[data-fc='abs-clear']")
+    wait_api(page, "/api/abstools", lambda st: not st["running"] and st["mode"] == "clear")
+    page.wait_for_timeout(1500)
+
+
+def faults_both(page):
+    faults_start(page)
+    last = api(page, "/api/abscheck")["finished"] or 0
+    page.click("#fc-both")
+    wait_api(page, "/api/enginefaults", lambda st: not st["running"])
+    # Read both starts the ABS check once the engine read is done
+    wait_api(page, "/api/abscheck", lambda st: not st["running"] and (st["finished"] or 0) > last)
+    page.wait_for_timeout(1500)
+
+
 SCREENS = [("home", home, True), ("gauges-driving", gauges_driving, True),
            ("gauges-engine-check", gauges_check, True), ("network", network, False),
            ("brake", brake, False), ("abs", abs_start, False), ("abs-result", abs_result, False),
            ("abs-live", abs_live, False), ("abs-clear-confirm", clear_confirm, False),
            ("abs-pump-confirm", pump_confirm, False), ("abs-pump-result", pump_result, False),
-           ("ecu-info-saved", ecu_saved, False)]
+           ("ecu-info-saved", ecu_saved, False), ("faults", faults_start, False),
+           ("faults-engine-read", faults_engine_read, False),
+           ("faults-engine-clear-confirm", faults_engine_confirm, False),
+           ("faults-engine-cleared", faults_engine_cleared, False), ("faults-abs-cleared", faults_abs_cleared, False),
+           ("faults-both", faults_both, False),
+           ("home-after-faults", home, True)]
 
 
 @pytest.mark.parametrize("name,goto,main", SCREENS, ids=[s[0] for s in SCREENS])

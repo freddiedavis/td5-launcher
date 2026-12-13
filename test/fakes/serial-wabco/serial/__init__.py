@@ -5,6 +5,8 @@ FAKE_WABCO_MODE: normal | refuse (pump run refused) | moving (wheel speeds not s
                  wiggle (current faults and a switch bit come and go) | silent
 FAKE_WABCO_STATE: json file that remembers a clear between runs.
 FAKE_SERIAL_LOG: every frame written is appended here.
+FAKE_TD5_SERIAL: path to serial-td5's __init__.py. If set, a wake-up addressed to the engine ECU
+                 (0x13) is answered by that fake's answer(), so the dev run has the whole truck.
 """
 import json, os, threading, time
 
@@ -30,6 +32,13 @@ ANSWERS = {
 }
 REFUSE_21 = {"54", "56", "58", "3b"}
 
+_TD5 = None
+if os.environ.get("FAKE_TD5_SERIAL"):
+    import importlib.util
+    _spec = importlib.util.spec_from_file_location("_fake_td5", os.environ["FAKE_TD5_SERIAL"])
+    _TD5 = importlib.util.module_from_spec(_spec)
+    _spec.loader.exec_module(_TD5)
+
 
 def _state():
     try:
@@ -53,6 +62,7 @@ class FakeSerial(SerialBase):
 
     def __init__(self, url, **kw):
         self.port, self.baudrate, self.timeout = url, kw.get("baudrate", 10400), kw.get("timeout", 1.0)
+        self.unit = 0x29   # the unit the last addressed wake-up went to
         self.break_condition = False
         self.buf = bytearray()
         self.lock = threading.Lock()
@@ -106,11 +116,15 @@ class FakeSerial(SerialBase):
             fmt = data[0]
             if fmt & 0xC0:                        # address bytes present
                 payload = data[3:3 + (fmt & 0x3F)]
+                if payload[:1] == b"\x81":
+                    self.unit = data[1]
             elif fmt == 0:
                 payload = data[2:2 + data[1]]
             else:
                 payload = data[1:1 + fmt]
-            if MODE == "wiggle" and payload == H("2148"):
+            if _TD5 and self.unit == 0x13 and payload:
+                ans = _TD5.answer(payload)
+            elif MODE == "wiggle" and payload == H("2148"):
                 ans = H("61489757") if (FakeSerial.reads // 6) % 2 else H("61489756")
             else:
                 ans = self._answer(payload) if payload else None

@@ -448,10 +448,71 @@ def cable_free_for_check():
     ABS_TOOLS.yield_cable()   # ends a live ABS view; refuses during a clear or pump run
 
 
+# --- The port guard -------------------------------------------------------------------------
+# Every helper below starts with this. It wraps pyserial's own write, the last step before the
+# cable, so whatever route a frame takes through discovery2-diag (now, or after an update), the
+# exact bytes are checked on their way to the port. A write must be whole KWP2000 frames with good
+# checksums, addressed (if at all) to the helper's own unit, and every payload on its allowlist.
+# The one exception is a lone 00 byte, the fast-init pulse discovery2-diag sends on platforms
+# that can't send a break. The helpers also check each request higher up, on the K-line calls,
+# so a blocked request fails early with a clear message; this is the check that can't be got round.
+PORT_GUARD = r"""
+import serial as _serial
+
+class Blocked(Exception):
+    pass
+
+blocked = []   # what the guards stopped, for the helper's report
+
+def _frames(data):
+    out, i = [], 0
+    while i < len(data):
+        fmt = data[i]
+        mode = fmt >> 6
+        if mode == 1:
+            raise Blocked("blocked bytes on the wire: " + data[:8].hex(" "))
+        hdr = 3 if mode else 1
+        target = data[i + 1] if mode and i + 1 < len(data) else None
+        n = fmt & 0x3F
+        if n == 0:
+            if i + hdr >= len(data):
+                raise Blocked("blocked bytes on the wire that aren't a whole frame: " + data[:8].hex(" "))
+            n, hdr = data[i + hdr], hdr + 1
+        end = i + hdr + n
+        if n == 0 or end >= len(data):
+            raise Blocked("blocked bytes on the wire that aren't a whole frame: " + data[:8].hex(" "))
+        if sum(data[i:end]) & 0xFF != data[end]:
+            raise Blocked("blocked a frame with a bad checksum: " + data[i:end + 1][:8].hex(" "))
+        out.append((target, bytes(data[i + hdr:end])))
+        i = end + 1
+    return out
+
+def install_port_guard(allows, unit):
+    write = _serial.Serial.write
+    def guarded(self, data, *a, **k):
+        data = bytes(data)
+        if data != b"\x00":
+            try:
+                frames = _frames(data)
+            except Blocked:
+                blocked.append(data[:4].hex(" "))
+                raise
+            for target, payload in frames:
+                if target is not None and target != unit:
+                    blocked.append(payload[:4].hex(" "))
+                    raise Blocked("blocked a frame to another unit: " + data[:8].hex(" "))
+                if not allows(payload):
+                    blocked.append(payload[:4].hex(" "))
+                    raise Blocked("blocked a frame on the wire: " + payload[:6].hex(" "))
+        return write(self, data, *a, **k)
+    _serial.Serial.write = guarded
+"""
+
 BRAKE_STEPS = ("released", "hard", "light", "released2")
 LID_1E = re.compile(r"61 1E ([0-9A-F]{2}) ([0-9A-F]{2})", re.I)
+ENGINE_ADDRESS = 0x13
 
-D2_READ_1E = r"""
+D2_READ_1E = PORT_GUARD + r"""
 import sys
 from d2diag.kline import KLine
 from d2diag.kwp2000 import KWP2000
@@ -476,6 +537,7 @@ def guard(fn):
         return fn(data, *a, **k)
     return wrapped
 
+install_port_guard(allowed, 0x13)
 kline = KLine(SerialTransport(sys.argv[1], timeout=1.0))
 kline.request = guard(kline.request)
 kline.converse = guard(kline.converse)
@@ -620,7 +682,7 @@ BRAKE = BrakeTest()
 # (31), drive outputs (30), unlock (27) or write anything; only connect, identify, read,
 # keep-alive and disconnect can be sent. Reading doesn't change anything in the ECU.
 
-ABS_HELPER = r"""
+ABS_HELPER = PORT_GUARD + r"""
 import json, sys
 from d2diag.kline import KLine
 from d2diag.kwp2000 import KWP2000
@@ -629,10 +691,7 @@ from d2diag.slabs import SLABS_ADDRESS, Slabs
 
 ALLOWED = {0x81: "StartCommunication", 0x82: "StopCommunication", 0x1A: "ReadEcuIdentification",
            0x21: "ReadDataByLocalIdentifier", 0x3E: "TesterPresent", 0x20: "StopDiagnosticSession"}
-blocked = []
-
-class Blocked(Exception):
-    pass
+install_port_guard(lambda d: bool(d) and d[0] in ALLOWED, SLABS_ADDRESS)
 
 def guard(fn):
     def wrapped(data, *a, **k):
@@ -761,12 +820,13 @@ class AbsCheck:
         self.error = None
         self.log = ""
         self.started = 0.0
+        self.finished = None   # monotonic time the last check ended, so the page can tell which came last
 
     def state(self):
         with self.lock:
             return {"running": self.running, "progress": list(self.progress[-6:]),
                     "elapsed": int(time.monotonic() - self.started) if self.running else None,
-                    "result": self.result, "error": self.error, "log": self.log}
+                    "result": self.result, "error": self.error, "log": self.log, "finished": self.finished}
 
     def start(self):
         if not (D2_DIR / "src" / "d2diag" / "slabs").exists():
@@ -822,7 +882,7 @@ class AbsCheck:
         finally:
             free_cable()
             with self.lock:
-                self.running = False
+                self.running, self.finished = False, time.monotonic()
 
 
 ABS = AbsCheck()
@@ -841,7 +901,7 @@ ABS = AbsCheck()
 #   watch  reads only: 21 47 current faults, 21 50 wheel sensor volts, 21 44 supply, 21 42/48
 #          switch blocks, 21 43 wheel speeds. These are the ones the Defender's unit answers
 #          (it refuses 21 54, 21 56 and 21 58), so the session stays up.
-ABS_TOOL_HELPER = r"""
+ABS_TOOL_HELPER = PORT_GUARD + r"""
 import json, signal, sys, time
 from d2diag.kline import KLine
 from d2diag.kwp2000 import KWP2000, NegativeResponse
@@ -853,11 +913,10 @@ READS = {0x81, 0x82, 0x1A, 0x21, 0x3E, 0x20}
 EXTRA = {"clear": {bytes.fromhex("14ffff")}, "pump": {bytes.fromhex("312508fa")}, "watch": set()}[MODE]
 STANDSTILL = "7c 00 7c 00 7c 00 7c 00"   # 21 43 with the wheels still (Fred's Defender and a D2)
 
-class Blocked(Exception):
-    pass
-
 def ok(payload):
     return bool(payload) and (payload[0] in READS or payload in EXTRA)
+
+install_port_guard(ok, SLABS_ADDRESS)
 
 def guard(fn):
     def wrapped(data, *a, **k):
@@ -865,25 +924,6 @@ def guard(fn):
         if not ok(data):
             raise Blocked("blocked a request: " + data[:6].hex(" "))
         return fn(data, *a, **k)
-    return wrapped
-
-def payload_of(frame):
-    # KWP2000 frame: format byte, maybe target+source, maybe a length byte, data, checksum
-    fmt = frame[0]
-    i = 3 if fmt & 0xC0 else 1
-    n = fmt & 0x3F
-    if n == 0:
-        n, i = frame[i], i + 1
-    return frame[i:i + n] if len(frame) >= i + n + 1 else b""
-
-def wire_guard(send):
-    # The same check again on the exact bytes going to the serial port, so nothing in
-    # discovery2-diag (now or after an update) can route a frame around the first guard.
-    def wrapped(frame, *a, **k):
-        frame = bytes(frame)
-        if not ok(payload_of(frame)):
-            raise Blocked("blocked a frame on the wire: " + frame[:8].hex(" "))
-        return send(frame, *a, **k)
     return wrapped
 
 def stop(*_):
@@ -926,7 +966,6 @@ def attempt(fn, out):
 
 def main(port):
     transport = SerialTransport(port, timeout=1.0)
-    transport.send = wire_guard(transport.send)
     kline = KLine(transport, target=SLABS_ADDRESS)
     kline.request = guard(kline.request)
     kline.converse = guard(kline.converse)
@@ -1011,6 +1050,7 @@ class AbsTools:
         self.mode, self.running, self.proc = None, False, None
         self.progress, self.result, self.error, self.log = [], None, None, ""
         self.started = self.seen_at = 0.0
+        self.finished = None
         self.frame, self.first, self.changes, self.flipped = None, None, [], {}
         self.turned = set()
 
@@ -1021,7 +1061,7 @@ class AbsTools:
             return {"mode": self.mode, "running": self.running, "progress": self.progress[-6:],
                     "elapsed": int(time.monotonic() - self.started) if self.running else None,
                     "result": self.result, "error": self.error, "log": self.log,
-                    "live": self._live_locked()}
+                    "finished": self.finished, "live": self._live_locked()}
 
     def _live_locked(self):
         f = self.frame
@@ -1172,7 +1212,7 @@ class AbsTools:
         finally:
             free_cable()   # before running goes False, so a waiting yield_cable finds it free
             with self.lock:
-                self.running, self.proc = False, None
+                self.running, self.proc, self.finished = False, None, time.monotonic()
 
 
 ABS_TOOLS = AbsTools()
@@ -1444,15 +1484,12 @@ ECU_ANSWER = {"21 32": re.compile(r"61 32((?: [0-9A-F]{2})+)", re.I),
 # One discovery2-diag session for all three reads, used if openhood can't connect. Like the ABS
 # check, every request is checked before it reaches the cable: only connect, session and unlock
 # (what any Td5 reading needs), identification reads, data reads, keep-alive and disconnect.
-ECU_HELPER = r"""
+ECU_HELPER = PORT_GUARD + r"""
 import sys
 from d2diag.kline import KLine
 from d2diag.kwp2000 import KWP2000, NegativeResponse
 from d2diag.transport import SerialTransport
 from d2diag.td5 import Td5
-
-class Blocked(Exception):
-    pass
 
 def allowed(d):
     if not d:
@@ -1474,6 +1511,7 @@ def guard(fn):
         return fn(data, *a, **k)
     return wrapped
 
+install_port_guard(allowed, 0x13)
 kline = KLine(SerialTransport(sys.argv[1], timeout=1.0))
 kline.request = guard(kline.request)
 kline.converse = guard(kline.converse)
@@ -1657,6 +1695,236 @@ class EcuInfo:
 ECU = EcuInfo()
 
 
+# --- Engine fault codes ---------------------------------------------------------------------
+# The Td5 keeps its faults as a 35-byte block, one bit a fault, read with 21 3B (not the standard
+# fault services). The names come from discovery2-diag's list, Ekaitza's Td5 tool checked against
+# the factory tool; a name ends in (Current) for a fault there now, or (Logged) for a stored one.
+# Clearing is StartRoutine DD with 18 zero bytes. Fred asked for it on 12 Dec 2026; it's what the
+# Dashboard sent on the truck, three times, and the ECU answered 71 DD each time (raw logs in
+# reference/; the engine was idling). It's allowed byte for byte and only in clear mode. Apart
+# from that, both modes send exactly what ECU info sends: connect, the session and unlock every
+# Td5 read needs, reads, keep-alive and disconnect.
+
+ENGINE_FAULTS_HELPER = PORT_GUARD + r"""
+import json, signal, sys, time
+from d2diag.kline import KLine
+from d2diag.kwp2000 import KWP2000, NegativeResponse
+from d2diag.transport import SerialTransport
+from d2diag.td5 import Td5
+
+MODE = sys.argv[2]
+CLEAR = bytes.fromhex("31dd") + bytes(18)
+EXTRA = {"read": set(), "clear": {CLEAR}}[MODE]
+
+def allowed(d):
+    if not d:
+        return False
+    if d in EXTRA:
+        return True
+    sid = d[0]
+    if sid in (0x81, 0x82, 0x3E, 0x1A, 0x21, 0x20):
+        return True
+    if sid == 0x10:
+        return len(d) > 1 and d[1] == 0xA0          # the Td5's diagnostic session only
+    if sid == 0x27:
+        return len(d) > 1 and d[1] in (0x01, 0x02)  # unlock: ask for the seed, send the key
+    return False
+
+install_port_guard(allowed, 0x13)
+
+def guard(fn):
+    def wrapped(data, *a, **k):
+        data = bytes(data)
+        if not allowed(data):
+            blocked.append(data[:4].hex(" "))
+            raise Blocked("blocked a request: " + data[:6].hex(" "))
+        return fn(data, *a, **k)
+    return wrapped
+
+try:
+    from d2diag.td5.faults import decode_faults
+except Exception:
+    decode_faults = None   # the launcher still shows the set bits
+
+def stop(*_):
+    raise KeyboardInterrupt
+signal.signal(signal.SIGTERM, stop)
+
+def faults(kwp):
+    raw = kwp.read_local_identifier(0x3B)[:35]
+    names = None
+    if decode_faults:
+        try:
+            names = decode_faults(raw)
+        except Exception:
+            names = None
+    return {"raw": raw.hex(" "), "names": names}
+
+def main(port):
+    kline = KLine(SerialTransport(port, timeout=1.0))
+    kline.request = guard(kline.request)
+    kline.converse = guard(kline.converse)
+    kwp = KWP2000(kline, tolerant=True)
+    t = Td5(kwp)
+    t.open()
+    out = {"mode": MODE}
+    try:
+        try:
+            t.establish(idle=5.0, attempts=3, progress=lambda m: print("progress:", m, flush=True))
+        except Blocked:
+            raise
+        except Exception as e:
+            out["error"] = f"No answer from the engine ECU ({type(e).__name__})."
+            return out
+        try:
+            first = faults(kwp)
+        except Blocked:
+            raise
+        except Exception as e:
+            out["error"] = f"The engine ECU didn't send its fault codes ({type(e).__name__})."
+            return out
+        if MODE == "read":
+            out["faults"] = first
+            return out
+        out["before"] = first
+        print("progress: Clearing the engine fault codes", flush=True)
+        try:
+            kwp.request(CLEAR[0], CLEAR[1:])
+            out["done"] = True
+        except Blocked:
+            raise
+        except NegativeResponse as e:
+            out["refused"] = str(e)       # the ECU answered "no": nothing was cleared
+        except Exception as e:
+            out["noreply"] = f"{type(e).__name__}: {e}"   # no clear answer: it may have cleared
+        time.sleep(0.5)
+        try:
+            out["after"] = faults(kwp)
+        except Blocked:
+            raise
+        except Exception as e:
+            out["after_error"] = f"{type(e).__name__}"
+        return out
+    finally:
+        t.release()
+
+if __name__ == "__main__":
+    try:
+        result = main(sys.argv[1])
+    except KeyboardInterrupt:
+        result = {"mode": MODE, "stopped": True}
+    except Blocked as e:
+        result = {"mode": MODE, "error": str(e), "blocked": blocked}
+    print("ENGINEFAULTS " + json.dumps(result), flush=True)
+"""
+
+_FAULT_STATUS = re.compile(r"\s*\((Current|Logged)(?: (Low|High))?\)$")
+_UNNAMED_BIT = re.compile(r"byte(\d+)\.bit(\d)$")
+
+
+def group_engine_faults(names, raw_hex=""):
+    """discovery2-diag's fault names, sorted into faults there now, stored faults and set bits
+    with no name. Without names (an older or newer discovery2-diag), every set bit is unnamed."""
+    if names is None:
+        raw = bytes.fromhex(raw_hex or "")
+        names = [f"byte{i}.bit{b}" for i, x in enumerate(raw) for b in range(8) if x >> b & 1]
+    out = {"current": [], "stored": [], "unnamed": []}
+    for name in names:
+        m = _UNNAMED_BIT.match(name)
+        if m:
+            out["unnamed"].append({"text": f"byte {m.group(1)}, bit {m.group(2)}"})
+            continue
+        m = _FAULT_STATUS.search(name)
+        text = name[:m.start()] if m else name
+        if m and m.group(2):
+            text += f", signal {m.group(2).lower()}"
+        kind = "aircon" if text.startswith("air conditioning") else ""
+        out["current" if m and m.group(1) == "Current" else "stored"].append({"text": text, "kind": kind})
+    return out
+
+
+class EngineFaults:
+    """Reads the engine ECU's fault codes, or clears them. One job at a time, on the cable lock."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.mode, self.running = None, False
+        self.progress, self.result, self.error, self.log = [], None, None, ""
+        self.started = 0.0
+
+    def state(self):
+        with self.lock:
+            return {"mode": self.mode, "running": self.running, "progress": self.progress[-6:],
+                    "elapsed": int(time.monotonic() - self.started) if self.running else None,
+                    "result": self.result, "error": self.error, "log": self.log}
+
+    def start(self, mode):
+        if mode not in ("read", "clear"):
+            raise LaunchError("Unknown engine fault job.")
+        if not (D2_DIR / "src" / "d2diag").exists():
+            raise LaunchError("discovery2-diag isn't installed. Run td5-setup.sh on the Pi.")
+        cable = find_cable()
+        if not cable:
+            raise LaunchError("No USB cable found. Plug the KKL cable into the Pi and the truck, then try again.")
+        cable_free_for_check()
+        with self.lock:
+            if self.running:
+                raise LaunchError("Already talking to the engine ECU. Wait for it to finish.")
+            claim_cable({"read": "reading the engine fault codes",
+                         "clear": "clearing the engine fault codes"}[mode])
+            self.mode, self.running = mode, True
+            self.progress, self.result, self.error, self.log = [], None, None, ""
+            self.started = time.monotonic()
+        threading.Thread(target=self._run, args=(cable, mode), daemon=True).start()
+
+    def _run(self, cable, mode):
+        lines = []
+        try:
+            MGR.stop()   # it needs the cable to itself
+            proc = subprocess.Popen([sys.executable, "-c", ENGINE_FAULTS_HELPER, cable, mode], cwd=D2_DIR,
+                                    env={**os.environ, "PYTHONPATH": "src"}, stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            # Three wake-ups with quiet periods take under a minute; kill it if it hangs past this.
+            watchdog = threading.Timer(120, proc.kill)
+            watchdog.start()
+            try:
+                for line in proc.stdout:
+                    line = line.rstrip()
+                    lines.append(line)
+                    if line.startswith("progress:"):
+                        with self.lock:
+                            self.progress.append(line.split(":", 1)[1].strip().replace("funktionell", "functional"))
+                try:
+                    proc.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+            finally:
+                watchdog.cancel()
+                line_used()
+            result = next((json.loads(l[13:]) for l in reversed(lines) if l.startswith("ENGINEFAULTS ")), None)
+            for key in ("faults", "before", "after"):
+                block = (result or {}).get(key)
+                if block:
+                    block.update(group_engine_faults(block.get("names"), block.get("raw")))
+            with self.lock:
+                if result is None:
+                    self.error, self.log = "It stopped before it finished.", "\n".join(lines[-15:])
+                else:
+                    self.result = result
+                    if result.get("error"):
+                        self.error, self.log = result["error"], "\n".join(lines[-15:])
+        except Exception as e:  # noqa: BLE001
+            with self.lock:
+                self.error, self.log = f"{type(e).__name__}: {e}", "\n".join(lines[-15:])
+        finally:
+            free_cable()
+            with self.lock:
+                self.running = False
+
+
+ENGINE_FAULTS = EngineFaults()
+
+
 # --- HTTP -----------------------------------------------------------------------------
 
 class Handler(BaseHTTPRequestHandler):
@@ -1704,6 +1972,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, ECU.state())
         if self.path == "/api/abstools":
             return self._json(200, ABS_TOOLS.state())
+        if self.path == "/api/enginefaults":
+            return self._json(200, ENGINE_FAULTS.state())
         self._send(404, "Not found", "text/plain")
 
     def do_POST(self):
@@ -1760,6 +2030,9 @@ class Handler(BaseHTTPRequestHandler):
         if p == "/api/abstools/stop":
             ABS_TOOLS.stop()
             return self._json(200, ABS_TOOLS.state())
+        if p in ("/api/enginefaults/read", "/api/enginefaults/clear"):
+            ENGINE_FAULTS.start(p.rsplit("/", 1)[1])
+            return self._json(200, ENGINE_FAULTS.state())
         if p == "/api/gauges/record/start":
             GAUGES.start_recording()
             return self._json(200, GAUGES.state())
@@ -1889,12 +2162,12 @@ PAGE_TEMPLATE = r"""<!doctype html>
   .tag { margin-top:8px; padding:2px 9px; border:2px solid currentColor; border-radius:6px;
          font-size:13px; font-weight:700; background:var(--paper); }
   .tag.ro { color:var(--go); }  .tag.rw { color:var(--amber-ink); }
-  .tests { flex:1; display:flex; flex-direction:column; gap:12px; }
-  .test { flex:1; display:grid; grid-template-columns:112px 1fr; align-items:center; gap:16px;
-          padding:12px 16px 12px 12px; border:2px solid var(--rivet); border-radius:12px;
+  .tests { flex:1; display:flex; flex-direction:column; gap:10px; min-height:0; }
+  .test { flex:1; min-height:0; display:grid; grid-template-columns:112px 1fr; align-items:center; gap:16px;
+          padding:8px 14px 8px 8px; border:2px solid var(--rivet); border-radius:12px;
           background:var(--paper); text-align:left; }
   .test:active { background:var(--alloy); border-color:var(--bronze); }
-  .test .lamp { min-height:88px; font-size:17px; }
+  .test .lamp { align-self:stretch; min-height:56px; font-size:17px; }
   .test b { display:block; font-size:21px; font-weight:800; }
   .test .desc { display:block; margin-top:2px; font-size:14px; color:var(--muted); }
   .home-foot { display:flex; align-items:center; gap:8px; padding-top:10px; border-top:2px solid var(--alloy); }
@@ -1981,6 +2254,25 @@ PAGE_TEMPLATE = r"""<!doctype html>
   .kv { display:flex; justify-content:space-between; gap:10px; margin:4px 0; font-size:15px; }
   .kv b { font-variant-numeric:tabular-nums; }
   .bitsraw { font-family:ui-monospace, monospace; font-size:14px; }
+  /* ---- fault codes ---- */
+  .fc-grid { flex:1; min-height:0; display:grid; grid-template-columns:1fr 1fr; gap:12px; }
+  .fc { display:flex; flex-direction:column; gap:8px; min-height:0; padding:12px 14px; }
+  .fc-head { display:flex; align-items:center; justify-content:space-between; gap:10px; }
+  .fc-head h2 { margin:0; font-size:20px; font-weight:800; }
+  .fc-body { flex:1; min-height:0; overflow-y:auto; }
+  .fc-body h3 { margin:8px 0 3px; font-size:14px; font-weight:700; color:var(--muted); }
+  .fc-body h3:first-child { margin-top:0; }
+  .fc-body .lead { margin:0 0 4px; font-size:16px; font-weight:500; }
+  .fc-body p { margin:4px 0; }
+  .fc-body .fine { margin:6px 0 0; font-size:13px; color:var(--muted); }
+  .fc-body ol { margin:0; padding-left:20px; font-size:15px; }
+  .fc-body ol li { margin:3px 0; }
+  .fc-body.ask { padding:8px 10px; border-radius:10px; border:2px solid var(--amber); background:var(--amber-wash); }
+  .faults.eng li { font-size:15px; margin:2px 0; }
+  .faults.eng li::before { content:""; flex:none; width:8px; height:8px; margin-top:6px; border-radius:50%; background:var(--stop); align-self:flex-start; }
+  .faults.eng li.stored::before { background:var(--amber); }
+  .fc-actions { display:flex; gap:10px; }
+  .fc-actions .btn { flex:1; min-height:46px; padding:0 12px; }
   details { border:2px solid var(--alloy); border-radius:10px; }
   summary { min-height:40px; display:flex; align-items:center; padding:0 12px; font-weight:700; color:var(--muted); cursor:pointer; }
   details pre { border-radius:0 0 8px 8px; }
@@ -2142,6 +2434,10 @@ PAGE_TEMPLATE = r"""<!doctype html>
       <div class="group">
         <h2>Checks</h2>
         <div class="tests">
+          <button type="button" class="test" id="open-faults">
+            <span class="lamp" id="lamp-faults">Not read</span>
+            <span><b>Fault codes</b><span class="desc">Engine ECU and ABS: read them, clear them if you choose.</span></span>
+          </button>
           <button type="button" class="test" id="open-brake">
             <span class="lamp" id="lamp-brake">Not run</span>
             <span><b>Brake switch test</b><span class="desc">Four pedal readings through the engine ECU.</span></span>
@@ -2300,6 +2596,27 @@ PAGE_TEMPLATE = r"""<!doctype html>
     <details id="ecu-raw-wrap" hidden><summary>Raw bytes</summary><pre id="ecu-raw"></pre></details>
   </section>
 
+  <section id="faults" class="panel work" hidden>
+    <div class="panel-head">
+      <button type="button" class="btn back">Back</button>
+      <h1>Fault codes</h1>
+      <button type="button" class="btn primary" id="fc-both">Read both</button>
+    </div>
+    <ul class="pre"><li>Ignition on</li><li>Cable in</li><li>Engine about 30 s, ABS up to two minutes</li></ul>
+    <div class="fc-grid">
+      <div class="card fc" id="fc-engine">
+        <div class="fc-head"><h2>Engine ECU</h2><span class="lamp sm" id="fc-engine-lamp">Not read</span></div>
+        <div class="fc-body" id="fc-engine-body"></div>
+        <div class="fc-actions" id="fc-engine-actions"></div>
+      </div>
+      <div class="card fc" id="fc-abs">
+        <div class="fc-head"><h2>ABS</h2><span class="lamp sm" id="fc-abs-lamp">Not read</span></div>
+        <div class="fc-body" id="fc-abs-body"></div>
+        <div class="fc-actions" id="fc-abs-actions"></div>
+      </div>
+    </div>
+  </section>
+
   <section id="message" class="panel center" hidden>
     <h1 id="msg-title"></h1>
     <p class="note" id="msg-text"></p>
@@ -2316,7 +2633,7 @@ let poll = null, busy = false, lastHealth = null;
 let liveOn = false;  // the live ABS view has a session open on the Pi
 
 function show(which) {
-  for (const id of ["chooser", "gauges", "network", "brake", "abs", "abstool", "abslive", "ecu", "message"]) $("#" + id).hidden = which !== id;
+  for (const id of ["chooser", "gauges", "network", "brake", "abs", "abstool", "abslive", "ecu", "faults", "message"]) $("#" + id).hidden = which !== id;
   // Leaving the live view ends its session with the ABS unit (the Pi also stops it after 15 s unseen).
   if (which !== "abslive" && liveOn) { liveOn = false; api("/api/abstools/stop", "POST").catch(() => {}); }
   view.hidden = which !== "view";
@@ -2421,8 +2738,8 @@ function absLamp(st) {
 async function goHome() {
   stopPolling(); busy = false;
   show("chooser");
-  const [st, bt, abs, ecu] = await Promise.all(["/api/status", "/api/braketest", "/api/abscheck", "/api/ecuinfo"]
-    .map((p) => api(p).catch(() => null)));
+  const [st, bt, abs, ecu, eng, tools] = await Promise.all(["/api/status", "/api/braketest", "/api/abscheck",
+    "/api/ecuinfo", "/api/enginefaults", "/api/abstools"].map((p) => api(p).catch(() => null)));
   const running = st && st.tool && st.state !== "exited" ? st.tool : null;
   $("#running").textContent = running ? `${NAMES[running]} is running.` : "One thing uses the cable at a time.";
   $("#stop").hidden = !running;
@@ -2434,6 +2751,7 @@ async function goHome() {
   setLamp($("#lamp-brake"), brakeLamp(bt));
   setLamp($("#lamp-abs"), absLamp(abs));
   setLamp($("#lamp-ecu"), ecuLamp(ecu));
+  setLamp($("#lamp-faults"), faultsLamp(eng, abs, tools));
 }
 
 /* ---- status lamps ---- */
@@ -3325,6 +3643,199 @@ async function openGauges() {
   poll = setInterval(tick, 250);
 }
 
+/* ---- fault codes: engine ECU and ABS, read and clear ---- */
+// Each card shows its codes, or asks before a clear. "chain": Read both waits for the engine, then reads the ABS.
+const fc = { engine: "list", abs: "list", chain: false };
+const ENGINE_CLEAR = {
+  points: [
+    "Ignition on. The engine can be off or idling.",
+    "It wipes the engine ECU's fault memory. It can't fix anything: a fault that's still there comes back, " +
+      "some only once you drive.",
+    "It reads the codes before and after, so you can see what went.",
+  ],
+  fine: "The same clear the Dashboard sent on this truck, which the ECU accepted. Up to 30 seconds.",
+};
+
+// The air con fan and clutch loads are normal on this Defender (no air con), so they don't light the lamp.
+const counted = (items) => (items || []).filter((f) => f.kind !== "aircon");
+function engList(items, cls) {
+  if (!items || !items.length) return "<p>None.</p>";
+  return '<ul class="faults eng">' + items.map((f) => `<li class="${cls}"><span>${esc(f.text)}</span></li>`).join("") + "</ul>";
+}
+// The fault list in the cards: the air con loads and the bits with no name each get one grey line.
+function engineCodes(b) {
+  if (!b) return "<p>Not read.</p>";
+  const cur = b.current || [], sto = b.stored || [];
+  let h = `<h3>Current faults</h3>${engList(counted(cur), "")}<h3>Stored faults</h3>${engList(counted(sto), "stored")}`;
+  const ac = [...new Set([...cur, ...sto].filter((f) => f.kind === "aircon").map((f) => f.text))];
+  if (ac.length) {
+    const where = [cur.some((f) => f.kind === "aircon") && "current", sto.some((f) => f.kind === "aircon") && "stored"]
+      .filter(Boolean).join(" and ");
+    h += `<p class="fine">Also set, ${where}: ${esc(ac.join(", "))}. Normal on a Defender without air con, ` +
+      "and they always come back, so they don't count.</p>";
+  }
+  if (b.unnamed && b.unnamed.length)
+    h += `<p class="fine">Set bits with no name: ${esc(b.unnamed.map((f) => f.text).join("; "))}. ` +
+      "Nanocom shows these as invalid codes.</p>";
+  return h;
+}
+function engineLamp(st) {
+  if (!st) return ["", "Not read"];
+  if (st.running) return ["check busy", st.mode === "clear" ? "Clearing" : "Reading"];
+  if (st.error) return ["check", "No answer"];
+  const r = st.result;
+  if (!r) return ["", "Not read"];
+  if (r.stopped) return ["check", "Stopped"];
+  const b = r.mode === "clear" ? r.after : r.faults;
+  if (!b) return ["check", "Read again"];
+  if (counted(b.current).length) return ["fail", "Current faults"];
+  if (counted(b.stored).length) return ["check", "Stored faults"];
+  return ["pass", "No faults"];
+}
+function askBody(title, j) {
+  return `<p class="lead">${esc(title)}</p><ol>${j.points.map((p) => `<li>${esc(p)}</li>`).join("")}</ol>` +
+    `<p class="fine">${esc(j.fine)}</p>`;
+}
+const CONNECT_STEPS = {
+  "clearing any stale link": "Closing any old link first",
+  "waiting for the bus to settle": "Waiting for the line to go quiet",
+  "response received, unlocking": "It answered, logging in",
+  "session established": "Connected, reading",
+};
+function working(st, who, usual) {
+  const p = st.progress && st.progress.length ? st.progress[st.progress.length - 1] : null;
+  const last = p ? CONNECT_STEPS[p] || humanProgress(p) : `Waking the ${who}`;
+  return `<p class="lead">${esc(last.replace("the ABS unit", "the " + who).replace("The ABS unit", "The " + who))}</p>` +
+    (st.elapsed !== null && st.elapsed !== undefined ? `<p class="fine">${clock(st.elapsed)} so far. ${esc(usual)}</p>` : "");
+}
+
+function engineBody(st) {
+  if (fc.engine === "ask") return askBody("Clear the engine fault codes?", ENGINE_CLEAR);
+  if (!st) return "";
+  if (st.running) return working(st, "engine ECU", st.mode === "clear" ? "Up to 30 seconds." : "Usually under 30 seconds.");
+  const r = st.result;
+  if (st.error) return `<p class="lead">${esc(st.error)}</p><p class="fine">${r && r.blocked ? "A request was blocked " +
+    "before it reached the cable. " : ""}Nothing was changed. Check the ignition is on and the cable is in, then try again.</p>`;
+  if (!r) return '<p class="note">Not read yet.</p>';
+  if (r.stopped) return '<p class="lead">Stopped before it finished.</p><p class="fine">Press Read to see where it got to.</p>';
+  if (r.mode === "read") return engineCodes(r.faults);
+  const before = r.before || {}, after = r.after;
+  if (r.refused) return `<p class="lead">The engine ECU refused the clear. Nothing was changed.</p>` +
+    `<p class="fine">${esc(r.refused)}</p>` + engineCodes(before);
+  if (!after) return `<p class="lead">${r.done ? "Cleared, but the read after it didn't come back." :
+    "No reply to the clear, so it may or may not have cleared."}</p><p class="fine">Press Read to see.</p>`;
+  const still = new Set((after.stored || []).map((f) => f.text));
+  const gone = counted(before.stored).filter((f) => !still.has(f.text));
+  const back = counted(after.stored);
+  const lead = r.noreply ? "No reply to the clear, but this is what's there now."
+    : back.length ? "Cleared, but these came straight back, so their cause is still there."
+    : "The engine ECU cleared its fault codes.";
+  return `<p class="lead">${esc(lead)}</p><h3>Gone</h3>${engList(gone, "stored")}` + engineCodes(after);
+}
+
+function absLampOf(src, st) {
+  if (src === "check") return absLamp(st);
+  if (st.running) return ["check busy", "Clearing"];
+  if (st.error || !st.result) return ["check", "No answer"];
+  const cur = blockOf(st.result, "after", "current"), log = blockOf(st.result, "after", "logged");
+  if (!cur) return ["check", "Read again"];
+  return faultCount(cur) ? ["fail", "Current faults"] : faultCount(log) ? ["check", "Stored faults"] : ["pass", "No faults"];
+}
+// The ABS card shows whichever finished last: a check, or a clear.
+function absSource(chk, tools) {
+  const clear = tools && tools.mode === "clear" ? tools : null;
+  if (clear && clear.running) return ["clear", clear];
+  if (chk && chk.running) return ["check", chk];
+  if (clear && (clear.result || clear.error) && !(chk && chk.finished && chk.finished > (clear.finished || 0))) return ["clear", clear];
+  return ["check", chk];
+}
+function absBody(src, st) {
+  if (fc.abs === "ask") return askBody("Clear the ABS codes?", ABS_JOBS.clear);
+  if (!st) return "";
+  if (st.running) return working(st, "ABS unit", src === "clear" ? "It can take up to a minute to answer." : "Three tries take about 1:30.");
+  const r = st.result;
+  const more = '<p class="fine">Hints, the live view and the pump run are on the ABS check screen.</p>';
+  if (src === "check") {
+    if (st.error) return `<p class="lead">${esc(st.error)}</p><p class="fine">Nothing was changed.</p>`;
+    if (!r) return '<p class="note">Not read yet.</p>';
+    if (r.blocked && r.blocked.length) return '<p class="lead">A request that isn\'t a read was blocked before it reached the cable. Nothing was changed.</p>';
+    if (!r.answered) return '<p class="lead">The ABS unit didn\'t answer. Nothing was changed.</p><p class="fine">It stops ' +
+      "answering once the truck has moved: turn the key off, then on, and try again.</p>";
+    return `<h3>Current faults</h3>${faultList(r.current)}<h3>Stored faults</h3>${faultList(r.logged)}` + more;
+  }
+  if (st.error || !r) return `<p class="lead">${esc(st.error || "It stopped before it finished.")}</p><p class="fine">Nothing was changed.</p>`;
+  const after = blockOf(r, "after", "current"), afterLog = blockOf(r, "after", "logged");
+  const lists = `<h3>Current faults now</h3>${faultList(after)}<h3>Stored faults now</h3>${faultList(afterLog)}`;
+  if (r.noreply) return '<p class="lead">The ABS unit didn\'t reply to the clear, so it may or may not have cleared.</p>' + lists;
+  if (!r.done) return `<p class="lead">The ABS unit refused the clear. Nothing was changed.</p><p class="fine">${esc(r.refused || "")}</p>` + lists;
+  const back = [...codes(after)];
+  return `<p class="lead">${back.length ? "Cleared, but these came straight back, so their cause is still there."
+    : "The ABS unit cleared its fault memory."}</p>` + lists +
+    '<p class="fine">Turn the key off and on before driving. Some faults, like the pump ones, only come back once you drive off.</p>';
+}
+
+function fcButtons(card, busy) {
+  if (fc[card] === "ask")
+    return `<button type="button" class="btn primary" data-fc="${card}-clear"${busy ? " disabled" : ""}>Clear codes</button>` +
+      `<button type="button" class="btn" data-fc="${card}-cancel">Cancel</button>`;
+  return `<button type="button" class="btn" data-fc="${card}-read"${busy ? " disabled" : ""}>Read</button>` +
+    `<button type="button" class="btn" data-fc="${card}-ask"${busy ? " disabled" : ""}>Clear codes</button>`;
+}
+function faultsLamp(eng, chk, tools) {
+  const [src, st] = absSource(chk, tools);
+  const lamps = [engineLamp(eng), st ? absLampOf(src, st) : ["", "Not read"]];
+  if (lamps.some(([c]) => c.includes("busy"))) return ["check busy", "Reading"];
+  const rank = (c) => ({ fail: 3, check: 2, pass: 1 }[c] || 0);
+  return lamps.reduce((a, b) => (rank(b[0]) > rank(a[0]) ? b : a));
+}
+
+let fcBusy = false;
+async function fcTick() {
+  let eng = null, chk = null, tools = null;
+  try { [eng, chk, tools] = await Promise.all(["/api/enginefaults", "/api/abscheck", "/api/abstools"].map((p) => api(p))); }
+  catch (e) { return; }
+  fcBusy = !!(eng.running || chk.running || tools.running);
+  if (fc.chain && !eng.running) {
+    fc.chain = false;
+    if (!eng.error) return fcStart("/api/abscheck");
+  }
+  const [src, abs] = absSource(chk, tools);
+  setLamp($("#fc-engine-lamp"), engineLamp(eng), "sm");
+  setLamp($("#fc-abs-lamp"), absLampOf(src, abs), "sm");
+  $("#fc-engine-body").classList.toggle("ask", fc.engine === "ask");
+  $("#fc-abs-body").classList.toggle("ask", fc.abs === "ask");
+  $("#fc-engine-body").innerHTML = engineBody(eng);
+  $("#fc-abs-body").innerHTML = absBody(src, abs);
+  $("#fc-engine-actions").innerHTML = fcButtons("engine", fcBusy);
+  $("#fc-abs-actions").innerHTML = fcButtons("abs", fcBusy);
+  const both = $("#fc-both");
+  both.disabled = fcBusy || fc.chain;
+  both.textContent = fcBusy || fc.chain ? "Reading…" : "Read both";
+}
+async function fcStart(path) {
+  setActive(null); clearView();
+  try { await api(path, "POST"); }
+  catch (e) { fc.chain = false; return message("Couldn't start", e.message, e.log, openFaults); }
+  await fcTick();
+}
+async function openFaults() {
+  stopPolling();
+  fc.engine = fc.abs = "list"; fc.chain = false;
+  show("faults");
+  await fcTick();
+  poll = setInterval(fcTick, 1000);
+}
+$("#faults").addEventListener("click", (ev) => {
+  const b = ev.target.closest("[data-fc]");
+  if (!b || b.disabled) return;
+  const [card, act] = b.dataset.fc.split("-");
+  if (act === "ask" || act === "cancel") { fc[card] = act === "ask" ? "ask" : "list"; return fcTick(); }
+  fc[card] = "list";
+  if (card === "engine") return fcStart(`/api/enginefaults/${act}`);
+  return fcStart(act === "read" ? "/api/abscheck" : "/api/abstools/clear");
+});
+$("#fc-both").addEventListener("click", () => { fc.engine = fc.abs = "list"; fc.chain = true; fcStart("/api/enginefaults/read"); });
+
 /* ---- wiring ---- */
 $("#gauges-nav").addEventListener("click", openGauges);
 $("#open-gauges").addEventListener("click", openGauges);
@@ -3343,6 +3854,7 @@ $("#stop").addEventListener("click", async () => {
   setActive(null); clearView(); goHome();
 });
 $("#update").addEventListener("click", runUpdate);
+$("#open-faults").addEventListener("click", openFaults);
 $("#open-brake").addEventListener("click", openBrake);
 $("#open-abs").addEventListener("click", openAbs);
 $("#abs-run").addEventListener("click", runAbs);
