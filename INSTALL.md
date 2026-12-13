@@ -409,7 +409,7 @@ ssh -L 8000:127.0.0.1:8000 td5@10.42.0.1
 
 | Path | What's in it |
 |---|---|
-| `~/td5-logs` | Each tool's output, and recorded drives (`drive-*.csv`). A tool log over 5 MB is moved to `<tool>.log.old` the next time the tool starts. |
+| `~/td5-logs` | Each tool's output, and recorded drives (`drive-*.csv`, with `drive-*-diagnostic.txt` when Record was set to diagnostic data). A tool log over 5 MB is moved to `<tool>.log.old` the next time the tool starts. |
 | `~/td5-logs/history` | The fault history: a JSON file a report, and its PDF once made. |
 | `~/td5-launcher/vehicle.json` | The reg typed on the History screen. |
 | `~/discovery2-diag/logs` | Raw K-line traffic from the Dashboard (`--raw-log`). |
@@ -417,7 +417,8 @@ ssh -L 8000:127.0.0.1:8000 td5@10.42.0.1
 
 History, then **Storage**, shows how much each takes and clears it after a confirm. The tool logs are
 emptied rather than deleted, so a tool that's running keeps writing. The Dashboard's raw logs can't
-be cleared while it runs, and a drive that's being recorded is kept.
+be cleared while it runs, and a drive that's being recorded is kept. A drive's diagnostic data file
+is copied and deleted with it.
 
 **Copy to USB** looks for a USB stick (FAT, exFAT, NTFS or ext), never the disk the Pi boots from,
 mounts it with `udisksctl` if the desktop hasn't, copies into `td5-reports/` and unmounts it again.

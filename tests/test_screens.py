@@ -141,6 +141,7 @@ def wait_api(page, path, done, timeout=120):
 
 
 def go_home(page):
+    page.keyboard.press("Escape")   # closes a picker or the keypad left open by the screen before
     page.click("#home")
     page.wait_for_timeout(500)
 
@@ -149,6 +150,40 @@ def go_home(page):
 def home(page): go_home(page)
 def gauges_driving(page): page.click("#gauges-nav"); page.wait_for_timeout(4000)
 def gauges_check(page): page.click("#gauges-nav"); page.click("[data-gpage='check']"); page.wait_for_timeout(2500)
+def record_ready(page):
+    page.wait_for_selector("#g-rec:not([disabled])", timeout=30000)
+
+
+def recording(page):
+    """Recording diagnostic data, whichever screen ran before, with no picker left open."""
+    page.keyboard.press("Escape")
+    if not api(page, "/api/gauges").get("recording"):
+        gauges_record_choose(page)
+        page.click("#rp-diag")
+        page.wait_for_timeout(2500)
+
+
+def gauges_record_choose(page):
+    page.keyboard.press("Escape")
+    gauges_check(page)
+    record_ready(page)
+    page.click("#g-rec")
+def gauges_recording_diag(page): recording(page)
+def gauges_mark(page): recording(page); page.click("#g-mark")
+
+
+def gauges_marked(page):
+    gauges_mark(page)
+    page.click("#mp-keys [data-i='1']")
+    page.wait_for_timeout(300)
+
+
+def gauges_diag_saved(page):
+    recording(page)
+    page.click("#g-rec")
+    page.wait_for_selector("#msg-title")
+
+
 def network(page): go_home(page); page.click("#open-net")
 def brake(page): go_home(page); page.click("#open-brake")
 def abs_start(page): go_home(page); page.click("#open-abs")
@@ -338,7 +373,10 @@ def updates_installed(page):
 
 
 SCREENS = [("home", home, True), ("gauges-driving", gauges_driving, True),
-           ("gauges-engine-check", gauges_check, True), ("network", network, False),
+           ("gauges-engine-check", gauges_check, True), ("gauges-record-choose", gauges_record_choose, True),
+           ("gauges-recording-diag", gauges_recording_diag, True), ("gauges-mark", gauges_mark, True),
+           ("gauges-marked", gauges_marked, True), ("gauges-diag-saved", gauges_diag_saved, False),
+           ("network", network, False),
            ("brake", brake, False), ("abs", abs_start, False), ("abs-result", abs_result, False),
            ("abs-live", abs_live, False), ("abs-clear-confirm", clear_confirm, False),
            ("abs-pump-confirm", pump_confirm, False), ("abs-pump-result", pump_result, False),
@@ -417,6 +455,38 @@ def test_back_walks_back_out(page):
         page.click(tap)
         page.wait_for_timeout(500)
     assert [press_back(page) for _ in range(3)] == ["abs", "quick", "chooser"]
+
+
+def test_diagnostic_recording_keeps_every_line_and_the_marks(page):
+    if api(page, "/api/gauges").get("recording"):
+        api(page, "/api/gauges/record/stop", "POST")
+    go_home(page)
+    gauges_record_choose(page)
+    assert "for testing" in page.inner_text("#rp-diag").lower()
+    page.click("#rp-diag")
+    page.wait_for_timeout(3000)
+    assert page.inner_text("#g-rec").endswith("Diagnostic data")
+    page.click("#g-mark")
+    page.click("#mp-keys [data-i='0']")
+    page.wait_for_timeout(1500)
+    assert page.inner_text("#g-mark") == "Marked 1"
+    page.click("#g-mark")
+    assert page.inner_text("#mp-last").startswith("Last mark: 1, Idle, at 0:0")
+    page.click("#mp-cancel")
+    page.click("#g-rec")
+    page.wait_for_timeout(800)
+    assert page.inner_text("#msg-title") == "Diagnostic data saved"
+    assert "for testing" in page.inner_text("#msg-text") and "Copy to USB" in page.inner_text("#msg-text")
+    assert page.inner_text("#msg-log").endswith("* ~/Downloads/")
+    logs = HOME["dir"] / "td5-logs"
+    diag = max(logs.glob("drive-*-diagnostic.txt"))
+    text = diag.read_text()
+    assert text.startswith("# Td5 diagnostic data, for testing\n") and "Engine ECU: map sttlp005" in text
+    assert " -> 82 13 F1 21 1B C2\n" in text and " 61 1C " in text and " MARK 1 Idle\n" in text
+    assert text.index("# Record pressed") < text.index(" MARK 1 Idle")
+    rows = (logs / diag.name.replace("-diagnostic.txt", ".csv")).read_text().splitlines()
+    assert rows[0].endswith(",mark") and sum(r.endswith(",1 Idle") for r in rows) == 1
+    assert not page.errors
 
 
 def test_report_button_opens_the_saved_report(page):

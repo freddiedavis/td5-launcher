@@ -268,6 +268,21 @@
   .kp-keys .wide { grid-column:span 3; font-size:16px; }
   .kp-keys.num .wide { grid-column:span 2; font-size:20px; }
   .kp-keys .del { font-size:15px; }
+  .rec-box { width:min(700px, 96vw); }
+  .rec-opts { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
+  .rec-opt { display:flex; flex-direction:column; align-items:flex-start; gap:6px; padding:14px 16px; text-align:left;
+             border:2px solid var(--rivet); border-radius:12px; background:var(--paper); }
+  .rec-opt:active { background:var(--alloy-press); }
+  .rec-opt b { font-size:20px; font-weight:800; }
+  .rec-opt span { font-size:15px; line-height:1.35; color:var(--muted); }
+  .rec-opt.diag { border-color:var(--amber); background:var(--amber-wash); }
+  .rec-opt.diag:active { background:#ffe3b0; }
+  .rec-opt .tag { padding:2px 8px; border-radius:6px; background:var(--amber); color:var(--bronze);
+                  font-size:13px; font-weight:800; letter-spacing:.03em; text-transform:uppercase; }
+  .mark-keys { display:grid; grid-template-columns:repeat(3, 1fr); gap:10px; }
+  .mark-keys button { min-height:76px; border:2px solid var(--rivet); border-radius:10px; background:var(--alloy);
+                      font-size:20px; font-weight:700; }
+  .mark-keys button:active { background:var(--alloy-press); }
   .kp-foot { display:flex; justify-content:flex-end; gap:10px; }
   .kp-foot .btn { min-width:120px; }
 
@@ -341,6 +356,8 @@
   .g-page { flex:1; min-height:0; }
   #g-drive { display:grid; grid-template-columns:450px 1fr; gap:0 22px; }
   #g-rec.on { background:var(--stop); border-color:var(--stop); color:#fff; font-variant-numeric:tabular-nums; }
+  #g-rec.diag { line-height:1.1; }
+  #g-rec small { display:block; font-size:11px; font-weight:600; letter-spacing:.02em; }
   #g-rec.on::before { content:""; display:inline-block; width:10px; height:10px; margin-right:8px; border-radius:50%;
                       background:#fff; vertical-align:middle; }
   .g-bar .state::before { content:""; flex:0 0 12px; height:12px; border-radius:50%; background:var(--rivet); }
@@ -608,6 +625,7 @@
         <button type="button" data-gpage="check" aria-pressed="false">Engine check</button>
       </nav>
       <span class="state" id="g-state">Starting openhood…</span>
+      <button type="button" class="btn" id="g-mark" hidden>Mark</button>
       <button type="button" class="btn" id="g-rec">Record</button>
       <button type="button" class="btn" id="g-faults" hidden></button>
       <button type="button" class="btn" id="g-retry" hidden>Try again</button>
@@ -846,6 +864,37 @@
       <button type="button" class="btn" id="kp-clear">Clear</button>
       <button type="button" class="btn primary" id="kp-done">Save</button>
     </div>
+  </div>
+</div>
+<div class="keypad" id="rec-pick" hidden>
+  <div class="kp-box rec-box" role="dialog" aria-modal="true" aria-labelledby="rp-title">
+    <div class="kp-head"><b id="rp-title">What to record</b></div>
+    <div class="rec-opts">
+      <button type="button" class="rec-opt" id="rp-drive">
+        <b>Drive log</b>
+        <span>The gauge values, five times a second, as a spreadsheet (CSV).</span>
+      </button>
+      <button type="button" class="rec-opt diag" id="rp-diag">
+        <span class="tag">For testing</span>
+        <b>Diagnostic data</b>
+        <span>The drive log, plus every message to and from the engine ECU in a second file. It's for
+          working out new values and testing the launcher, not for everyday use. A few MB an hour.</span>
+      </button>
+    </div>
+    <p class="note">Both only keep what openhood already reads, so nothing extra is sent to the engine ECU.
+      While it records, press Mark to note what the truck is doing.</p>
+    <div class="kp-foot"><button type="button" class="btn" id="rp-cancel">Cancel</button></div>
+  </div>
+</div>
+
+<div class="keypad" id="mark-pick" hidden>
+  <div class="kp-box" role="dialog" aria-modal="true" aria-labelledby="mp-title">
+    <div class="kp-head"><b id="mp-title">Mark this moment</b></div>
+    <p class="note">The mark goes into the recording with the time, so the data can be matched to what the truck
+      was doing. Best pressed by a passenger.</p>
+    <div class="mark-keys" id="mp-keys"></div>
+    <p class="note" id="mp-last"></p>
+    <div class="kp-foot"><button type="button" class="btn" id="mp-cancel">Cancel</button></div>
   </div>
 </div>
 <script>
@@ -1902,37 +1951,85 @@ function showGaugePage(p) {
   document.querySelectorAll("[data-gpage]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.gpage === p)));
 }
 
-let recWas = null, recBusy = false;
+let recWas = null, recBusy = false, markNames = [], markedAt = 0;
+function closeRecPickers() { $("#rec-pick").hidden = true; $("#mark-pick").hidden = true; }
 function savedMessage(r, g) {
+  closeRecPickers();
   const h = lastHealth, ip = h && h.net.ips[0];
   const why = r.reason && r.reason !== "Stopped." ? `${r.reason} ` : "";
-  message(r.rows ? "Recording saved" : "Recording ended",
-    `${why}${r.file} has ${r.rows.toLocaleString("en-GB")} rows, in ${g.log_dir} on the Pi. To copy it to your Mac, run this on the Mac:`,
-    ip ? `scp ${h.user}@${ip}:${g.log_dir}/${r.file} ~/Downloads/` : `It's in ${g.log_dir} on the Pi.`, openGauges);
+  const rows = `${r.file} has ${r.rows.toLocaleString("en-GB")} rows`;
+  const what = r.diagnostic
+    ? `${rows}, and ${r.diagnostic} has every message to and from the engine ECU, for testing. Both are in ${g.log_dir} on the Pi.`
+    : `${rows}, in ${g.log_dir} on the Pi.`;
+  const marks = r.marks ? ` It has ${r.marks} mark${r.marks === 1 ? "" : "s"}.` : "";
+  message(r.diagnostic ? "Diagnostic data saved" : r.rows ? "Recording saved" : "Recording ended",
+    `${why}${what}${marks} To copy ${r.diagnostic ? "them" : "it"} to a USB stick, open History, then Storage, ` +
+    "then Copy to USB. Or run this on your Mac:",
+    ip ? `scp ${h.user}@${ip}:${g.log_dir}/${r.file.replace(/\.csv$/, "")}* ~/Downloads/` : `It's in ${g.log_dir} on the Pi.`,
+    openGauges);
 }
 function renderRec(g) {
-  const b = $("#g-rec");
-  b.classList.toggle("on", !!g.recording);
-  b.textContent = g.recording ? `Stop ${clock(g.recording.seconds)}` : "Record";
-  b.disabled = recBusy || (!g.recording && g.tool !== "ready");
+  const b = $("#g-rec"), r = g.recording;
+  markNames = g.mark_names || markNames;
+  b.classList.toggle("on", !!r);
+  b.classList.toggle("diag", !!(r && r.diagnostic));
+  if (!r) b.textContent = "Record";
+  else b.innerHTML = `<span>Stop ${clock(r.seconds)}</span>` + (r.diagnostic ? "<small>Diagnostic data</small>" : "");
+  b.disabled = recBusy || (!r && g.tool !== "ready");
+  const m = $("#g-mark");
+  m.hidden = !r;
+  if (r) m.textContent = Date.now() - markedAt < 2500 ? `Marked ${r.marks}` : r.marks ? `Mark (${r.marks})` : "Mark";
+  if (r) $("#mp-last").textContent = r.last_mark
+    ? `Last mark: ${r.last_mark.n}, ${r.last_mark.label}, at ${clock(r.last_mark.seconds)}.` : "";
+  else $("#mark-pick").hidden = true;
   // it ended by itself (openhood stopped, disk limit): say so
-  if (recWas && !g.recording && g.last_recording && !recBusy) savedMessage(g.last_recording, g);
-  recWas = g.recording;
+  if (recWas && !r && g.last_recording && !recBusy) savedMessage(g.last_recording, g);
+  recWas = r;
 }
 async function toggleRecording() {
   if (recBusy) return;
+  if (!recWas) { $("#rec-pick").hidden = false; return; }   // first, what to record
   recBusy = true;
-  const stopping = !!recWas;
   try {
-    const g = await api(stopping ? "/api/gauges/record/stop" : "/api/gauges/record/start", "POST");
+    const g = await api("/api/gauges/record/stop", "POST");
     recWas = g.recording;
     recBusy = false;
     refreshHealth();  // the header's Rec lamp follows straight away
-    if (stopping && g.last_recording) return savedMessage(g.last_recording, g);
+    if (g.last_recording) return savedMessage(g.last_recording, g);
     renderRec(g);
   } catch (e) {
     recBusy = false;
-    message(stopping ? "Couldn't stop the recording" : "Couldn't start recording", e.message, e.log, openGauges);
+    message("Couldn't stop the recording", e.message, e.log, openGauges);
+  }
+}
+async function startRecording(diagnostic) {
+  $("#rec-pick").hidden = true;
+  if (recBusy || recWas) return;
+  recBusy = true;
+  try {
+    const g = await api("/api/gauges/record/start", "POST", { diagnostic });
+    recWas = g.recording;
+    recBusy = false;
+    refreshHealth();
+    renderRec(g);
+  } catch (e) {
+    recBusy = false;
+    message("Couldn't start recording", e.message, e.log, openGauges);
+  }
+}
+function openMarkPick() {
+  if (!recWas) return;
+  $("#mp-keys").innerHTML = markNames.map((n, i) => `<button type="button" data-i="${i}">${esc(n)}</button>`).join("");
+  $("#mark-pick").hidden = false;
+}
+async function addMark(label) {
+  $("#mark-pick").hidden = true;
+  try {
+    markedAt = Date.now();
+    renderRec(await api("/api/gauges/record/mark", "POST", { label }));
+  } catch (e) {
+    markedAt = 0;
+    message("Couldn't add the mark", e.message, e.log, openGauges);
   }
 }
 
@@ -2429,7 +2526,8 @@ $("#fc-report").addEventListener("click", (ev) => openHistory(ev.currentTarget.d
 const store = { ask: null, busy: false, data: null };
 const STORE_ROWS = [
   ["history", "Fault history", (g) => `${g.count} report${g.count === 1 ? "" : "s"}, with any PDFs made of them.`, "Delete all"],
-  ["drives", "Recorded drives", (g) => `${g.count} drive${g.count === 1 ? "" : "s"} recorded from Live data.`, "Delete all"],
+  ["drives", "Recorded drives", (g) => `${g.count} drive${g.count === 1 ? "" : "s"} recorded from the gauges` +
+    (g.diagnostic ? `, ${g.diagnostic} with diagnostic data for testing.` : "."), "Delete all"],
   ["logs", "Tool logs", () => "What openhood and the Dashboard printed. One over 5 MB starts afresh by itself.", "Clear"],
   ["d2logs", "Dashboard raw logs", () => "Every message the Dashboard sent and got, kept by discovery2-diag.", "Clear"],
 ];
@@ -2529,6 +2627,7 @@ $("#kp-cancel").addEventListener("click", () => kpClose(null));
 $("#kp-clear").addEventListener("click", () => { if (kp) { kp.value = ""; kpShow(); } });
 $("#kp-done").addEventListener("click", () => kpClose(kp ? kp.value.trim() : null));
 document.addEventListener("keydown", (ev) => {   // a USB keyboard works too
+  if (ev.key === "Escape" && !kp) return closeRecPickers();
   if (!kp) return;
   const k = ev.key.length === 1 ? ev.key.toUpperCase() : ev.key;
   if (k === "Escape") kpClose(null);
@@ -2723,6 +2822,15 @@ $("#g-retry").addEventListener("click", openGauges);
 $("#g-values").addEventListener("click", () => launch("openhood"));
 $("#g-faults").addEventListener("click", () => launch("openhood"));
 $("#g-rec").addEventListener("click", toggleRecording);
+$("#rp-drive").addEventListener("click", () => startRecording(false));
+$("#rp-diag").addEventListener("click", () => startRecording(true));
+$("#rp-cancel").addEventListener("click", () => { $("#rec-pick").hidden = true; });
+$("#g-mark").addEventListener("click", openMarkPick);
+$("#mp-cancel").addEventListener("click", () => { $("#mark-pick").hidden = true; });
+$("#mp-keys").addEventListener("click", (ev) => {
+  const b = ev.target.closest("[data-i]");
+  if (b) addMark(markNames[+b.dataset.i]);
+});
 $("#chip-rec").addEventListener("click", openGauges);
 $("#peak-reset").addEventListener("click", () => { resetSession(); });
 document.querySelectorAll("[data-gpage]").forEach((b) => b.addEventListener("click", () => showGaugePage(b.dataset.gpage)));

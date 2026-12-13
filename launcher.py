@@ -12,6 +12,7 @@ Each tool's output goes to ~/td5-logs/<tool>.log, with recorded drives and the f
 """
 
 import getpass
+import collections
 import glob
 import html
 import http.client
@@ -1759,9 +1760,41 @@ RECORD_KEYS = ["rpm", "speed", "boost", "coolant", "fuelTemp", "airTemp", "maf",
                "pedal", "pedal2", "pedal3", "pedalSupply", "idleError",
                "balance1", "balance2", "balance3", "balance4", "balance5", "ambientKpa", "brake", "clutch",
                "mapKpa", "mafVolts", "wastegate"]
+# The Mark buttons while recording: what the truck was doing, so the data can be matched to it.
+MARKS = ("Idle", "Full throttle", "Lift off", "Steady cruise", "Something odd")
+RECORD_LIMIT = 200 * 1024 * 1024  # each file of a recording stops there
 RX_PEDAL = re.compile(r"<- ((?:[0-9A-F]{2} )*?)61 1B ((?:[0-9A-F]{2} ?)+)")
 RX_MANIFOLD = re.compile(r"<- (?:[0-9A-F]{2} )*?61 1C ((?:[0-9A-F]{2} ?)+)")
 RX_FUELLING = re.compile(r"<- (?:[0-9A-F]{2} )*?61 1D ((?:[0-9A-F]{2} ?)+)")
+
+
+def traffic_time(line):
+    """openhood's clock (seconds since it started) at the front of one of its traffic lines."""
+    try:
+        return float(line.split(" ", 1)[0])
+    except ValueError:
+        return None
+
+
+def diagnostic_header(csv_name):
+    """The top of a diagnostic data file: what it is, so nobody mistakes it for a drive log."""
+    ecu = (ECU.saved or {}).get("info") or {}
+    names = [x for x in (ecu.get("part_number"), ecu.get("family") and f"{ecu['family']} ECU") if x]
+    names += [f"{k} {ecu[v]}" for k, v in (("map", "config_tune"), ("fuel tune", "fuel_tune")) if ecu.get(v)]
+    lines = ["Td5 diagnostic data, for testing",
+             f"Recorded {time.strftime('%Y-%m-%d %H:%M:%S')} by td5-launcher, while openhood read the engine ECU.",
+             "It's every message openhood sent the engine ECU and every answer, kept to work out new",
+             "values and to test the launcher. It isn't needed for everyday use. Nothing extra was sent",
+             "to the ECU to make it.",
+             f"The gauge values for the same drive are in {csv_name}."]
+    if names:
+        lines.append(f"Engine ECU: {', '.join(names)}.")
+    if clock_synced() is False:
+        lines.append("The Pi's clock wasn't set from the internet, so the date may be wrong.")
+    lines += ["Each line: seconds since Record was pressed (below 0 is from before), then openhood's",
+              "line: its own clock in seconds, -> sent or <- received, and the bytes.",
+              "MARK lines are the Mark button, with the same number as in the CSV's mark column."]
+    return "".join(f"# {x}\n" for x in lines)
 
 
 class GaugeFeed:
@@ -1779,6 +1812,7 @@ class GaugeFeed:
         self.dropped = 0
         self.refusals = 0      # openhood connects refused because the ECU kept its old session
         self.recover_after = 0.0
+        self.recent = collections.deque(maxlen=500)  # openhood's latest traffic lines
         self._clear()
 
     def _clear(self):
@@ -1803,16 +1837,20 @@ class GaugeFeed:
             age = None if self.updated is None else round(time.monotonic() - self.updated, 1)
             rec = None
             if self.rec:
-                rec = {"file": self.rec["path"].name, "rows": self.rec["rows"],
-                       "seconds": int(time.monotonic() - self.rec["started"])}
+                r = self.rec
+                rec = {"file": r["path"].name, "rows": r["rows"], "seconds": int(time.monotonic() - r["started"]),
+                       "diagnostic": r["diag"]["path"].name if r["diag"] else None,
+                       "marks": r["marks"], "last_mark": r["last_mark"]}
             return {"tool": tool["state"] if tool.get("tool") == "openhood" else None,
                     "status": self.status, "error": self.error, "values": dict(self.values),
                     "unavailable": list(self.unavailable), "faults": self.faults, "age": age,
                     "dropped": self.dropped, "recording": rec, "last_recording": self.last_rec,
-                    "log_dir": str(LOG_DIR), "note": note}
+                    "log_dir": str(LOG_DIR), "note": note, "mark_names": MARKS}
 
     # --- recording ---
-    def start_recording(self):
+    def start_recording(self, diagnostic=False):
+        """A drive log: the gauge values as CSV, five rows a second. With diagnostic, also every
+        line of openhood's traffic, in a text file next to it, for working out new values."""
         with self.lock:
             if self.rec:
                 return
@@ -1823,12 +1861,29 @@ class GaugeFeed:
             if free < 300 * 1024 * 1024:
                 raise LaunchError(f"Only {free // (1024 * 1024)} MB free on the SD card. Delete old "
                                   f"recordings in {LOG_DIR} first.")
-            path = LOG_DIR / time.strftime("drive-%Y%m%d-%H%M%S.csv")
+            stamp = time.strftime("%Y%m%d-%H%M%S")
+            path = LOG_DIR / f"drive-{stamp}.csv"
             f = open(path, "w", buffering=1)
-            f.write("time,seconds," + ",".join(RECORD_KEYS) + "\n")
+            f.write("time,seconds," + ",".join(RECORD_KEYS) + ",mark\n")
+            diag = None
+            if diagnostic:
+                dpath = LOG_DIR / f"drive-{stamp}-diagnostic.txt"
+                try:
+                    d = open(dpath, "w", buffering=1)
+                    d.write(diagnostic_header(path.name))
+                except OSError as e:
+                    f.close()
+                    raise LaunchError(f"Couldn't make the diagnostic data file: {e.strerror or e}.")
+                diag = {"path": dpath, "file": d, "lines": 0, "last_t": None}
             now = time.monotonic()
             self.rec = {"path": path, "file": f, "rows": 0, "started": now, "last_row": 0.0,
-                        "last_flush": now, "away_since": None}
+                        "last_flush": now, "away_since": None, "diag": diag, "marks": 0, "last_mark": None}
+            if diag and self.recent:
+                # the lines just before Record was pressed, so the file starts with some context
+                self._diag_write_locked("# from before Record was pressed\n")
+                self._diag_backlog_locked(list(self.recent))
+                if self.rec and self.rec["diag"]:
+                    self._diag_write_locked("# Record pressed\n")
             self.last_rec = None
             self.wanted_until = max(self.wanted_until, now + 10)
             self._ensure_listener()
@@ -1840,31 +1895,109 @@ class GaugeFeed:
     def _stop_locked(self, reason):
         if not self.rec:
             return
-        try:
-            self.rec["file"].close()
-        except OSError:
-            pass
-        self.last_rec = {"file": self.rec["path"].name, "rows": self.rec["rows"], "reason": reason}
+        r = self.rec
+        for f in (r["file"], r["diag"] and r["diag"]["file"]):
+            try:
+                if f:
+                    f.close()
+            except OSError:
+                pass
+        self.last_rec = {"file": r["path"].name, "rows": r["rows"], "reason": reason, "marks": r["marks"],
+                         "diagnostic": r["diag"]["path"].name if r["diag"] else None,
+                         "diag_lines": r["diag"]["lines"] if r["diag"] else 0}
         self.rec = None
 
-    def _write_row_locked(self):
+    def mark(self, label):
+        """The Mark button: a numbered note in both files, at the moment it was pressed."""
+        if label not in MARKS:
+            raise LaunchError("Unknown mark.")
+        with self.lock:
+            r = self.rec
+            if not r:
+                raise LaunchError("Nothing is being recorded.")
+            r["marks"] += 1
+            secs = time.monotonic() - r["started"]
+            text = f"{r['marks']} {label}"
+            r["last_mark"] = {"n": r["marks"], "label": label, "seconds": int(secs)}
+            self._diag_write_locked(f"{secs:.3f} MARK {text}\n")
+            if self.rec:
+                self._write_row_locked(mark=text)
+        return self.state()
+
+    def _write_row_locked(self, mark=""):
         r, now = self.rec, time.monotonic()
-        if now - r["last_row"] < 0.2:  # at most five rows a second
+        if now - r["last_row"] < 0.2 and not mark:  # at most five rows a second, and a row per mark
             return
         r["last_row"] = now
         cells = [time.strftime("%Y-%m-%d %H:%M:%S"), f"{now - r['started']:.1f}"]
         cells += ["" if k not in self.values else f"{self.values[k]:g}" for k in RECORD_KEYS]
+        cells.append(mark)
         try:
             r["file"].write(",".join(cells) + "\n")
             r["rows"] += 1
-            if now - r["last_flush"] > 1:  # a power cut loses a second at most
-                r["file"].flush()
-                os.fsync(r["file"].fileno())
-                r["last_flush"] = now
-            if r["rows"] % 500 == 0 and r["path"].stat().st_size > 200 * 1024 * 1024:
+            self._flush_locked(now)
+            if r["rows"] % 500 == 0 and r["path"].stat().st_size > RECORD_LIMIT:
                 self._stop_locked("Stopped at 200 MB. Start a new recording to carry on.")
         except OSError as e:
             self._stop_locked(f"Couldn't write the file: {e}")
+
+    def _flush_locked(self, now):
+        """A power cut loses a second at most, of either file."""
+        r = self.rec
+        if now - r["last_flush"] > 1:
+            for f in (r["file"], r["diag"] and r["diag"]["file"]):
+                if f:
+                    f.flush()
+                    os.fsync(f.fileno())
+            r["last_flush"] = now
+
+    def _diag_write_locked(self, text):
+        d = self.rec and self.rec["diag"]
+        if not d:
+            return
+        try:
+            d["file"].write(text)
+            d["lines"] += 1
+            self._flush_locked(time.monotonic())
+            if d["lines"] % 500 == 0 and d["path"].stat().st_size > RECORD_LIMIT:
+                self._stop_locked("Stopped at 200 MB. Start a new recording to carry on.")
+        except OSError as e:
+            self._stop_locked(f"Couldn't write the file: {e}")
+
+    def _diag_traffic_locked(self, line):
+        """One live line of openhood's traffic, as it comes."""
+        d = self.rec and self.rec["diag"]
+        if not d or not line:
+            return
+        t = traffic_time(line)
+        if t is not None:
+            d["last_t"] = t
+        self._diag_write_locked(f"{time.monotonic() - self.rec['started']:.3f} {line}\n")
+
+    def _diag_backlog_locked(self, lines):
+        """openhood starts each new connection with its last 500 lines. Write the ones the file
+        hasn't got: all of them the first time (so it starts with the connect), after a dropped
+        connection only the newer ones, and all again after openhood started afresh (its clock
+        went back). Their time is worked out from openhood's clock, taking the newest as now."""
+        d = self.rec and self.rec["diag"]
+        stamped = [(traffic_time(x), x) for x in lines or []]
+        stamped = [(t, x) for t, x in stamped if t is not None]
+        if not d or not stamped:
+            return
+        newest, oldest, last = stamped[-1][0], stamped[0][0], d["last_t"]
+        if last is not None and newest < last:
+            self._diag_write_locked("# openhood started again\n")
+            last = None
+        elif last is not None and oldest > last:
+            self._diag_write_locked("# some lines are missing here: the connection to openhood dropped\n")
+        now = time.monotonic() - self.rec["started"]
+        for t, x in stamped:
+            if last is None or t > last:
+                self._diag_write_locked(f"{now - (newest - t):.3f} {x}\n")
+                if not self.rec:
+                    return
+        if self.rec and self.rec["diag"]:
+            self.rec["diag"]["last_t"] = newest
 
     # --- listening ---
     def _wanted(self):
@@ -1981,6 +2114,10 @@ class GaugeFeed:
                 self.values = self._clean(st.get("values"))
                 for line in e.get("traffic") or []:
                     self.values.update(self._raw_values(line))
+                self.recent.clear()
+                self.recent.extend(e.get("traffic") or [])
+                if self.rec:
+                    self._diag_backlog_locked(e.get("traffic"))
                 self.faults = None if st.get("faults") is None else len(st["faults"])
                 self.updated = time.monotonic() if self.values else None
             elif kind == "values":
@@ -1990,6 +2127,9 @@ class GaugeFeed:
                     self._write_row_locked()
             elif kind == "traffic":
                 self.values.update(self._raw_values(e.get("line") or ""))
+                self.recent.append(e.get("line") or "")
+                if self.rec:
+                    self._diag_traffic_locked(e.get("line") or "")
             elif kind == "faults":
                 self.faults = None if e.get("faults") is None else len(e["faults"])
 
@@ -3496,10 +3636,11 @@ class History:
     # --- storage: what the logs take up, and clearing them ---
     def _groups(self):
         rec = GAUGES.rec
-        recording = rec["path"] if rec else None
+        recording = {rec["path"], rec.get("diag") and rec["diag"]["path"]} if rec else set()
+        drives = _files(LOG_DIR, "drive-*.csv") + _files(LOG_DIR, "drive-*-diagnostic.txt")
         return {
             "history": _files(HISTORY_DIR),
-            "drives": [p for p in _files(LOG_DIR, "drive-*.csv") if p != recording],
+            "drives": [p for p in drives if p not in recording],
             "logs": _files(LOG_DIR, "*.log") + _files(LOG_DIR, "*.log.old") + _files(OLD_LOG_DIR),
             "d2logs": _files(D2_DIR / "logs"),
         }
@@ -3508,6 +3649,8 @@ class History:
         groups = self._groups()
         out = {k: {"count": len(v), "bytes": _size(v)} for k, v in groups.items()}
         out["history"]["count"] = len(self._ids())
+        out["drives"]["count"] = sum(p.suffix == ".csv" for p in groups["drives"])
+        out["drives"]["diagnostic"] = sum(p.suffix == ".txt" for p in groups["drives"])
         try:
             du = shutil.disk_usage(LOG_DIR if LOG_DIR.exists() else HOME)
             out["disk"] = {"free": du.free, "total": du.total}
@@ -3701,8 +3844,10 @@ class Handler(BaseHTTPRequestHandler):
             ENGINE_FAULTS.start(p.rsplit("/", 1)[1])
             return self._json(200, ENGINE_FAULTS.state())
         if p == "/api/gauges/record/start":
-            GAUGES.start_recording()
+            GAUGES.start_recording(diagnostic=self.body.get("diagnostic") is True)
             return self._json(200, GAUGES.state())
+        if p == "/api/gauges/record/mark":
+            return self._json(200, GAUGES.mark(self.body.get("label")))
         if p == "/api/gauges/record/stop":
             GAUGES.stop_recording()
             return self._json(200, GAUGES.state())
@@ -4002,6 +4147,21 @@ PAGE_TEMPLATE = r"""<!doctype html>
   .kp-keys .wide { grid-column:span 3; font-size:16px; }
   .kp-keys.num .wide { grid-column:span 2; font-size:20px; }
   .kp-keys .del { font-size:15px; }
+  .rec-box { width:min(700px, 96vw); }
+  .rec-opts { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
+  .rec-opt { display:flex; flex-direction:column; align-items:flex-start; gap:6px; padding:14px 16px; text-align:left;
+             border:2px solid var(--rivet); border-radius:12px; background:var(--paper); }
+  .rec-opt:active { background:var(--alloy-press); }
+  .rec-opt b { font-size:20px; font-weight:800; }
+  .rec-opt span { font-size:15px; line-height:1.35; color:var(--muted); }
+  .rec-opt.diag { border-color:var(--amber); background:var(--amber-wash); }
+  .rec-opt.diag:active { background:#ffe3b0; }
+  .rec-opt .tag { padding:2px 8px; border-radius:6px; background:var(--amber); color:var(--bronze);
+                  font-size:13px; font-weight:800; letter-spacing:.03em; text-transform:uppercase; }
+  .mark-keys { display:grid; grid-template-columns:repeat(3, 1fr); gap:10px; }
+  .mark-keys button { min-height:76px; border:2px solid var(--rivet); border-radius:10px; background:var(--alloy);
+                      font-size:20px; font-weight:700; }
+  .mark-keys button:active { background:var(--alloy-press); }
   .kp-foot { display:flex; justify-content:flex-end; gap:10px; }
   .kp-foot .btn { min-width:120px; }
 
@@ -4075,6 +4235,8 @@ PAGE_TEMPLATE = r"""<!doctype html>
   .g-page { flex:1; min-height:0; }
   #g-drive { display:grid; grid-template-columns:450px 1fr; gap:0 22px; }
   #g-rec.on { background:var(--stop); border-color:var(--stop); color:#fff; font-variant-numeric:tabular-nums; }
+  #g-rec.diag { line-height:1.1; }
+  #g-rec small { display:block; font-size:11px; font-weight:600; letter-spacing:.02em; }
   #g-rec.on::before { content:""; display:inline-block; width:10px; height:10px; margin-right:8px; border-radius:50%;
                       background:#fff; vertical-align:middle; }
   .g-bar .state::before { content:""; flex:0 0 12px; height:12px; border-radius:50%; background:var(--rivet); }
@@ -4342,6 +4504,7 @@ PAGE_TEMPLATE = r"""<!doctype html>
         <button type="button" data-gpage="check" aria-pressed="false">Engine check</button>
       </nav>
       <span class="state" id="g-state">Starting openhood…</span>
+      <button type="button" class="btn" id="g-mark" hidden>Mark</button>
       <button type="button" class="btn" id="g-rec">Record</button>
       <button type="button" class="btn" id="g-faults" hidden></button>
       <button type="button" class="btn" id="g-retry" hidden>Try again</button>
@@ -4580,6 +4743,37 @@ PAGE_TEMPLATE = r"""<!doctype html>
       <button type="button" class="btn" id="kp-clear">Clear</button>
       <button type="button" class="btn primary" id="kp-done">Save</button>
     </div>
+  </div>
+</div>
+<div class="keypad" id="rec-pick" hidden>
+  <div class="kp-box rec-box" role="dialog" aria-modal="true" aria-labelledby="rp-title">
+    <div class="kp-head"><b id="rp-title">What to record</b></div>
+    <div class="rec-opts">
+      <button type="button" class="rec-opt" id="rp-drive">
+        <b>Drive log</b>
+        <span>The gauge values, five times a second, as a spreadsheet (CSV).</span>
+      </button>
+      <button type="button" class="rec-opt diag" id="rp-diag">
+        <span class="tag">For testing</span>
+        <b>Diagnostic data</b>
+        <span>The drive log, plus every message to and from the engine ECU in a second file. It's for
+          working out new values and testing the launcher, not for everyday use. A few MB an hour.</span>
+      </button>
+    </div>
+    <p class="note">Both only keep what openhood already reads, so nothing extra is sent to the engine ECU.
+      While it records, press Mark to note what the truck is doing.</p>
+    <div class="kp-foot"><button type="button" class="btn" id="rp-cancel">Cancel</button></div>
+  </div>
+</div>
+
+<div class="keypad" id="mark-pick" hidden>
+  <div class="kp-box" role="dialog" aria-modal="true" aria-labelledby="mp-title">
+    <div class="kp-head"><b id="mp-title">Mark this moment</b></div>
+    <p class="note">The mark goes into the recording with the time, so the data can be matched to what the truck
+      was doing. Best pressed by a passenger.</p>
+    <div class="mark-keys" id="mp-keys"></div>
+    <p class="note" id="mp-last"></p>
+    <div class="kp-foot"><button type="button" class="btn" id="mp-cancel">Cancel</button></div>
   </div>
 </div>
 <script>
@@ -5636,37 +5830,85 @@ function showGaugePage(p) {
   document.querySelectorAll("[data-gpage]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.gpage === p)));
 }
 
-let recWas = null, recBusy = false;
+let recWas = null, recBusy = false, markNames = [], markedAt = 0;
+function closeRecPickers() { $("#rec-pick").hidden = true; $("#mark-pick").hidden = true; }
 function savedMessage(r, g) {
+  closeRecPickers();
   const h = lastHealth, ip = h && h.net.ips[0];
   const why = r.reason && r.reason !== "Stopped." ? `${r.reason} ` : "";
-  message(r.rows ? "Recording saved" : "Recording ended",
-    `${why}${r.file} has ${r.rows.toLocaleString("en-GB")} rows, in ${g.log_dir} on the Pi. To copy it to your Mac, run this on the Mac:`,
-    ip ? `scp ${h.user}@${ip}:${g.log_dir}/${r.file} ~/Downloads/` : `It's in ${g.log_dir} on the Pi.`, openGauges);
+  const rows = `${r.file} has ${r.rows.toLocaleString("en-GB")} rows`;
+  const what = r.diagnostic
+    ? `${rows}, and ${r.diagnostic} has every message to and from the engine ECU, for testing. Both are in ${g.log_dir} on the Pi.`
+    : `${rows}, in ${g.log_dir} on the Pi.`;
+  const marks = r.marks ? ` It has ${r.marks} mark${r.marks === 1 ? "" : "s"}.` : "";
+  message(r.diagnostic ? "Diagnostic data saved" : r.rows ? "Recording saved" : "Recording ended",
+    `${why}${what}${marks} To copy ${r.diagnostic ? "them" : "it"} to a USB stick, open History, then Storage, ` +
+    "then Copy to USB. Or run this on your Mac:",
+    ip ? `scp ${h.user}@${ip}:${g.log_dir}/${r.file.replace(/\.csv$/, "")}* ~/Downloads/` : `It's in ${g.log_dir} on the Pi.`,
+    openGauges);
 }
 function renderRec(g) {
-  const b = $("#g-rec");
-  b.classList.toggle("on", !!g.recording);
-  b.textContent = g.recording ? `Stop ${clock(g.recording.seconds)}` : "Record";
-  b.disabled = recBusy || (!g.recording && g.tool !== "ready");
+  const b = $("#g-rec"), r = g.recording;
+  markNames = g.mark_names || markNames;
+  b.classList.toggle("on", !!r);
+  b.classList.toggle("diag", !!(r && r.diagnostic));
+  if (!r) b.textContent = "Record";
+  else b.innerHTML = `<span>Stop ${clock(r.seconds)}</span>` + (r.diagnostic ? "<small>Diagnostic data</small>" : "");
+  b.disabled = recBusy || (!r && g.tool !== "ready");
+  const m = $("#g-mark");
+  m.hidden = !r;
+  if (r) m.textContent = Date.now() - markedAt < 2500 ? `Marked ${r.marks}` : r.marks ? `Mark (${r.marks})` : "Mark";
+  if (r) $("#mp-last").textContent = r.last_mark
+    ? `Last mark: ${r.last_mark.n}, ${r.last_mark.label}, at ${clock(r.last_mark.seconds)}.` : "";
+  else $("#mark-pick").hidden = true;
   // it ended by itself (openhood stopped, disk limit): say so
-  if (recWas && !g.recording && g.last_recording && !recBusy) savedMessage(g.last_recording, g);
-  recWas = g.recording;
+  if (recWas && !r && g.last_recording && !recBusy) savedMessage(g.last_recording, g);
+  recWas = r;
 }
 async function toggleRecording() {
   if (recBusy) return;
+  if (!recWas) { $("#rec-pick").hidden = false; return; }   // first, what to record
   recBusy = true;
-  const stopping = !!recWas;
   try {
-    const g = await api(stopping ? "/api/gauges/record/stop" : "/api/gauges/record/start", "POST");
+    const g = await api("/api/gauges/record/stop", "POST");
     recWas = g.recording;
     recBusy = false;
     refreshHealth();  // the header's Rec lamp follows straight away
-    if (stopping && g.last_recording) return savedMessage(g.last_recording, g);
+    if (g.last_recording) return savedMessage(g.last_recording, g);
     renderRec(g);
   } catch (e) {
     recBusy = false;
-    message(stopping ? "Couldn't stop the recording" : "Couldn't start recording", e.message, e.log, openGauges);
+    message("Couldn't stop the recording", e.message, e.log, openGauges);
+  }
+}
+async function startRecording(diagnostic) {
+  $("#rec-pick").hidden = true;
+  if (recBusy || recWas) return;
+  recBusy = true;
+  try {
+    const g = await api("/api/gauges/record/start", "POST", { diagnostic });
+    recWas = g.recording;
+    recBusy = false;
+    refreshHealth();
+    renderRec(g);
+  } catch (e) {
+    recBusy = false;
+    message("Couldn't start recording", e.message, e.log, openGauges);
+  }
+}
+function openMarkPick() {
+  if (!recWas) return;
+  $("#mp-keys").innerHTML = markNames.map((n, i) => `<button type="button" data-i="${i}">${esc(n)}</button>`).join("");
+  $("#mark-pick").hidden = false;
+}
+async function addMark(label) {
+  $("#mark-pick").hidden = true;
+  try {
+    markedAt = Date.now();
+    renderRec(await api("/api/gauges/record/mark", "POST", { label }));
+  } catch (e) {
+    markedAt = 0;
+    message("Couldn't add the mark", e.message, e.log, openGauges);
   }
 }
 
@@ -6163,7 +6405,8 @@ $("#fc-report").addEventListener("click", (ev) => openHistory(ev.currentTarget.d
 const store = { ask: null, busy: false, data: null };
 const STORE_ROWS = [
   ["history", "Fault history", (g) => `${g.count} report${g.count === 1 ? "" : "s"}, with any PDFs made of them.`, "Delete all"],
-  ["drives", "Recorded drives", (g) => `${g.count} drive${g.count === 1 ? "" : "s"} recorded from Live data.`, "Delete all"],
+  ["drives", "Recorded drives", (g) => `${g.count} drive${g.count === 1 ? "" : "s"} recorded from the gauges` +
+    (g.diagnostic ? `, ${g.diagnostic} with diagnostic data for testing.` : "."), "Delete all"],
   ["logs", "Tool logs", () => "What openhood and the Dashboard printed. One over 5 MB starts afresh by itself.", "Clear"],
   ["d2logs", "Dashboard raw logs", () => "Every message the Dashboard sent and got, kept by discovery2-diag.", "Clear"],
 ];
@@ -6263,6 +6506,7 @@ $("#kp-cancel").addEventListener("click", () => kpClose(null));
 $("#kp-clear").addEventListener("click", () => { if (kp) { kp.value = ""; kpShow(); } });
 $("#kp-done").addEventListener("click", () => kpClose(kp ? kp.value.trim() : null));
 document.addEventListener("keydown", (ev) => {   // a USB keyboard works too
+  if (ev.key === "Escape" && !kp) return closeRecPickers();
   if (!kp) return;
   const k = ev.key.length === 1 ? ev.key.toUpperCase() : ev.key;
   if (k === "Escape") kpClose(null);
@@ -6457,6 +6701,15 @@ $("#g-retry").addEventListener("click", openGauges);
 $("#g-values").addEventListener("click", () => launch("openhood"));
 $("#g-faults").addEventListener("click", () => launch("openhood"));
 $("#g-rec").addEventListener("click", toggleRecording);
+$("#rp-drive").addEventListener("click", () => startRecording(false));
+$("#rp-diag").addEventListener("click", () => startRecording(true));
+$("#rp-cancel").addEventListener("click", () => { $("#rec-pick").hidden = true; });
+$("#g-mark").addEventListener("click", openMarkPick);
+$("#mp-cancel").addEventListener("click", () => { $("#mark-pick").hidden = true; });
+$("#mp-keys").addEventListener("click", (ev) => {
+  const b = ev.target.closest("[data-i]");
+  if (b) addMark(markNames[+b.dataset.i]);
+});
 $("#chip-rec").addEventListener("click", openGauges);
 $("#peak-reset").addEventListener("click", () => { resetSession(); });
 document.querySelectorAll("[data-gpage]").forEach((b) => b.addEventListener("click", () => showGaugePage(b.dataset.gpage)));

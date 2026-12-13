@@ -275,7 +275,7 @@ def test_storage_sizes_and_clearing(launcher, hist, monkeypatch):
     monkeypatch.setattr(launcher.GAUGES, "rec", {"path": recording})
     s = hist.storage()
     assert s["logs"] == {"count": 3, "bytes": 1800}
-    assert s["drives"] == {"count": 1, "bytes": 800}       # the drive being recorded isn't offered
+    assert s["drives"] == {"count": 1, "diagnostic": 0, "bytes": 800}   # the drive being recorded isn't offered
     assert s["d2logs"]["bytes"] == 900 and s["history"]["count"] == 1 and s["recording"]
 
     hist.clear("logs")
@@ -287,6 +287,22 @@ def test_storage_sizes_and_clearing(launcher, hist, monkeypatch):
     assert not raw.exists()
     hist.clear("history")
     assert hist.listing()["reports"] == []
+
+
+def test_diagnostic_data_counts_as_part_of_its_drive(launcher, hist, usb, monkeypatch):
+    logs = launcher.LOG_DIR
+    done = make(logs / "drive-20261212-120000.csv", 100)
+    done_diag = make(logs / "drive-20261212-120000-diagnostic.txt", 400)
+    now = make(logs / "drive-20261213-120000.csv", 100)
+    now_diag = make(logs / "drive-20261213-120000-diagnostic.txt", 400)
+    monkeypatch.setattr(launcher.GAUGES, "rec", {"path": now, "diag": {"path": now_diag}})
+    s = hist.storage()
+    assert s["drives"] == {"count": 1, "diagnostic": 1, "bytes": 500}   # the one being recorded isn't offered
+    (usb / "usbstick").mkdir()
+    assert "2 files" in hist.drives_to_usb()["message"]
+    assert sorted(p.name for p in (usb / "usbstick" / "td5-reports").iterdir()) == sorted([done.name, done_diag.name])
+    hist.clear("drives")
+    assert not done.exists() and not done_diag.exists() and now.exists() and now_diag.exists()
 
 
 def test_dashboard_logs_kept_while_it_runs(launcher, hist, monkeypatch):

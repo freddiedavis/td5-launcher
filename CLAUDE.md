@@ -42,6 +42,14 @@ networking): explain car and protocol specifics, not shell basics.
   mass sensor voltage, word 6 / 1000 V) and `61 1D` (wastegate control, byte 17 as a percentage of
   255). New values go at the end of `RECORD_KEYS`, so older CSVs keep their columns, and each needs
   a `PLAUSIBLE` range.
+- **Recording:** Record asks what to record. A drive log is `drive-<stamp>.csv`, with a `mark`
+  column at the end. Diagnostic data adds `drive-<stamp>-diagnostic.txt`: a `#` header saying it's
+  test data, then every openhood traffic line as it came, after the seconds since Record was
+  pressed. It starts with `GaugeFeed.recent` (openhood's last 500 lines, with negative seconds),
+  and after a reconnect it writes only the backlog lines newer than the last one (openhood's clock
+  is `performance.now()`, so it goes back to 0 when openhood restarts). Mark (`MARKS`) writes a
+  numbered note to both files. It sends nothing to the ECU. Send these files to work out new
+  values: the raw answers can be decoded again later.
 
 ## Safety rules
 
@@ -208,8 +216,10 @@ either ECU.**
     15-minute gap, reg and mileage checks, report ids that can't leave the folder, the report page
     (escaped), its PDF through Playwright's Chromium, the USB copy through the fake `lsblk` and
     `udisksctl` (and never the boot disk), and clearing each kind of log.
+  - `test_recording.py`: the drive log and diagnostic data files, the lines from before Record,
+    reconnects and openhood restarts, the 200 MB limit and Mark.
   - `test_screens.py`: Playwright at 1000x600 over every screen, Fault codes, Update, History (with
-    the keypad, a PDF and a USB copy) and Storage included, with screenshots in `test/screens/`.
+    the keypad, a PDF and a USB copy), Storage, and Record with diagnostic data and Mark included, with screenshots in `test/screens/`.
     Also that Back goes to the screen you came from (Pump run from Home goes back Home, from ABS
     check back to ABS check), and Back, Back walks back out. Needs ports 8000 and 4848 free.
     Skipped without Playwright. The launcher's PDFs use Playwright's Chromium (`TD5_CHROMIUM_BIN`).
@@ -258,7 +268,7 @@ The Pi has no time source on its hotspot, so log timestamps can be days out.
    a C library) would go around them, the Dashboard's included. Rerun the guard tests after an
    update.
 3. **Record** should refuse, or say so, when openhood isn't connected. Today that gives an empty CSV.
-4. **Record a drive with boost** and check the wastegate control and the air mass sensor voltage
-   against boost and air mass. Then drop "unconfirmed" from the page, or the values if they're wrong.
+4. **Record a drive with boost**, as diagnostic data with marks, and check the wastegate control
+   and the air mass sensor voltage against boost and air mass. Then drop "unconfirmed" from the page, or the values if they're wrong.
 5. **Maybe:** shut down when the ignition goes off (CarPiHAT PRO 5 or Witty Pi 5), once the owner
    picks the hardware.

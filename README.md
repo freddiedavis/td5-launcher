@@ -26,7 +26,9 @@ Home has Quick check, Fault codes and History first, then a column for each unit
 - **Gauges:** rev counter, boost, coolant, battery, road speed and more, live from the engine ECU
   through openhood. An engine check page shows injector balance, the accelerator pedal tracks,
   manifold pressure, air mass, fuel injected and the wastegate control. **Record** saves a drive
-  to CSV.
+  log (CSV), or **diagnostic data** for testing: the drive log plus every message to and from the
+  engine ECU, for working out new values. **Mark** notes what the truck was doing (idle, full
+  throttle, lift off, steady cruise, something odd) in both files.
 - **Output tests:** connect once, then fuel pump, glow plugs, warning lamp, rev counter, temp gauge
   and an injector click for each cylinder, with the engine stopped. The battery is watched while
   each runs, so a glow plug or fuel pump that draws nothing shows up.
@@ -51,6 +53,8 @@ Home has Quick check, Fault codes and History first, then a column for each unit
 | ![Output tests](docs/screens/outputs-ran.png) | ![ABS bleed](docs/screens/bleed-done.png) |
 | **History** | **Storage** |
 | ![History](docs/screens/history.png) | ![Storage](docs/screens/storage.png) |
+| **Record** | **Mark** |
+| ![Record](docs/screens/record.png) | ![Mark](docs/screens/mark.png) |
 
 ## Safety
 
