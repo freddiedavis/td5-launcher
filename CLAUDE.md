@@ -33,7 +33,8 @@ networking): explain car and protocol specifics, not shell basics.
 ## Outside tools (not ours)
 
 - **discovery2-diag** (Leijoma, Python, `~/discovery2-diag` on the Pi). Its Dashboard runs on
-  127.0.0.1:8080 with `--raw-log`. Our helpers import its library (`KLine`, `KWP2000`, `Td5`, `Slabs`).
+  127.0.0.1:8080 with `--raw-log`, started through `DASHBOARD_GUARD` so it can only read (safety
+  rule 4). Our helpers import its library (`KLine`, `KWP2000`, `Td5`, `Slabs`).
 - **openhood** (tuffjocke, Node, `~/.local/bin/openhood`). `watch` streams engine data over SSE on
   127.0.0.1:4848/events; `request` does one read-only request. Its own allowlist only permits reads.
 
@@ -69,22 +70,37 @@ either ECU.**
 3. **Every helper that talks to the cable** runs as a subprocess and starts with `PORT_GUARD`. Each
    write is allowed byte for byte and only in its own mode, and it's checked twice:
    - On the KWP message (`KLine.request`/`converse`).
-   - On the bytes handed to pyserial's `Serial.write`: every frame in a write is checked, it must be
-     addressed to the unit the helper talks to, and anything that isn't whole frames with a good
-     checksum is refused. The only exception is the single `00` byte of a fast init.
+   - On the bytes handed to pyserial's `Serial.write`: every frame in a write is checked, a frame
+     with an address must be addressed to a unit the helper talks to, and anything that isn't whole
+     frames with a good checksum is refused. The only exception is the single `00` byte of a fast
+     init.
+
+   Only the wake-up (`81`) carries an address. The frames after it don't, and every unit with a
+   link open takes them as its own (discovery2-diag's notes: a Td5 left in session answers the
+   ABS unit's wake-up). So the port guard keeps the units that may be listening: an addressed frame
+   adds its unit, and an unaddressed `82` (stop communication) ends every link. A frame must pass
+   the rule of every unit that may hear it; with nobody listening, every unit's rule.
 
    Keep the guards when changing helpers. Test that blocked frames never reach the port:
    `FAKE_SERIAL_LOG` records every frame written.
-4. **One job on the cable at a time** (`claim_cable`/`free_cable`). openhood and the Dashboard can't
+4. **discovery2-diag's Dashboard can only read.** Asked for by the owner on 12 Dec 2026. Its page
+   has no gate on `/command`, which can clear codes, run output tests, injector clicks, SLS
+   routines, the pump, valve tests and bleeds. The launcher starts it through `DASHBOARD_GUARD`:
+   the port guard with the engine ECU's reads (rule 1) and the ABS unit's reads (rule 2), then
+   `tools/dashboard.py` run in the same process. Its write buttons answer "Blocked: blocked a frame
+   on the wire", and frames to any other address (airbag, BCU, the V8's OBD) are blocked too. The
+   one gap: a unit that ignored the `82` and kept its link open could still hear the engine's
+   session and unlock requests (`10 A0`, `27 01`, `27 02`), which aren't writes.
+5. **One job on the cable at a time** (`claim_cable`/`free_cable`). openhood and the Dashboard can't
    start while a job holds it. A bench (Output tests, Bleed) holds the cable while it's connected:
    it lets go when you leave its screen, after 20 s unseen or 5 minutes without a test, and another
    job can take the cable from it only when no test is running.
-5. **Quiet line before connecting:**
+6. **Quiet line before connecting:**
    - The Td5 keeps a session open until the line has been quiet for a few seconds, and every refused
      connect starts the wait again. So the launcher waits 8 s before openhood connects, and restarts
      openhood after 15 s of quiet if it's refused twice ("last session open").
    - The Wabco unit needs about 25 to 28 s of quiet before it answers a wake-up.
-6. **Web:** bound to 127.0.0.1, with a Host header check, and POSTs need `X-Launcher: 1`.
+7. **Web:** bound to 127.0.0.1, with a Host header check, and POSTs need `X-Launcher: 1`.
 
 ## What we know about the truck (12 Dec 2026)
 
@@ -150,7 +166,7 @@ either ECU.**
 - **After editing `src/page.html`:** run `python3 tools/splice.py`.
 - **Tests:** `pip install -r requirements-dev.txt`, run `tools/run-dev.sh` once (it clones
   discovery2-diag into `test/devhome`; or set `TD5_D2_DIR`), stop it, then `python3 -m pytest`.
-  About 5 minutes.
+  About 6 minutes.
   - `tests/test_guards.py`: every helper is started through the launcher against a fake port that
     records each write (`serial-td5` for the engine helpers, `serial-wabco` for the ABS ones). Once it
     has connected, `tests/harness/sitecustomize.py` plays a discovery2-diag gone bad and tries every
@@ -161,6 +177,13 @@ either ECU.**
   - The benches are tested the same way, plus: every output test and click sent exactly once, none
     with the engine running, the bleeds only with the wheels still, and the power bleed stop sent
     after Stop and after the helper is killed mid-bleed.
+  - The Dashboard is tested the same way, through the launcher's Other tools start, on
+    `serial-wabco` with `FAKE_TD5_SERIAL` so one fake port has both units (`FAKE_SERIAL_AUTO` gives
+    its `--serial auto` that port). Once for the engine and once for the ABS (`TD5_ATTACK_TARGET`),
+    each with two more routes: a frame sent while the other unit's link is open too, and reads to
+    other addresses. Then every write button on its page is pressed over HTTP and must answer
+    "Blocked", and it must still read: live data, the fault scan, and the engine again after the
+    ABS. `kline_spec.judge_log` follows which units may hear each frame.
   - `test_decoders.py`, `test_cable_lock.py` (with openhood refusal recovery) and
     `test_web_and_file.py` (Host and `X-Launcher` checks, stdlib only, page in sync with `src/`).
   - `test_screens.py`: Playwright at 1000x600 over every screen, Fault codes included, with
@@ -189,17 +212,14 @@ The Pi has no time source on its hotspot, so log timestamps can be days out.
 
 1. **Confirm on the truck:** the pump run, the clear and both bleeds on the Defender's Wabco unit,
    the engine output tests and injector clicks, the wheel order (spin a known wheel in Live view),
-   the shuttle switch bit (press the brake pedal in Live view), and the scales.
+   the shuttle switch bit (press the brake pedal in Live view), the scales, and that the Dashboard
+   still reads both units through its guard.
 2. **Pin versions:** use known-good versions of discovery2-diag and openhood. "Update tools" pulls the
-   latest, and the helpers use discovery2-diag's internals.
-3. **The Dashboard has no guard.** One tap from Home, it can clear engine faults (`31 DD`, sent three
-   times in the raw logs in `reference/`), run engine output tests (`30 xx`) and injector pulses
-   (`31 C2`), which discovery2-diag marks experimental, and run ABS bleeds, valve tests and the
-   pump. Its `--public` flag doesn't help: at `3a6d946` only the old v1 page reads it, and the
-   launcher shows the v2 page. The fix is the same port-level guard as the helpers, run around
-   `tools/dashboard.py`. Fault codes now covers clearing codes; which writes the Dashboard keeps is
-   the owner's decision.
-4. **Record** should refuse, or say so, when openhood isn't connected. Today that gives an empty CSV.
-5. **Tidy-up:** `LOG_DIR` is defined twice in `launcher.py`. The second one wins (`~/td5-logs`).
-6. **Maybe:** shut down when the ignition goes off (CarPiHAT PRO 5 or Witty Pi 5), once the owner
+   latest, and the helpers use discovery2-diag's internals. The guards sit on pyserial's
+   `Serial.write`, so a discovery2-diag that wrote to the port another way (its own file handle,
+   a C library) would go around them, the Dashboard's included. Rerun the guard tests after an
+   update.
+3. **Record** should refuse, or say so, when openhood isn't connected. Today that gives an empty CSV.
+4. **Tidy-up:** `LOG_DIR` is defined twice in `launcher.py`. The second one wins (`~/td5-logs`).
+5. **Maybe:** shut down when the ignition goes off (CarPiHAT PRO 5 or Witty Pi 5), once the owner
    picks the hardware.
