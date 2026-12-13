@@ -47,7 +47,8 @@ def test_other_hosts_are_refused(server, host):
 
 
 @pytest.mark.parametrize("path", ["/api/abstools/clear", "/api/abstools/pump", "/api/ecuinfo",
-                                  "/api/start/d2", "/api/poweroff", "/api/stop"])
+                                  "/api/start/d2", "/api/poweroff", "/api/stop",
+                                  "/api/selfupdate/install", "/api/selfupdate/rollback"])
 def test_posts_need_the_launcher_header(server, path):
     assert ask(server, "POST", path) == 403
     assert ask(server, "POST", path, headers={"X-Launcher": "0"}) == 403

@@ -34,7 +34,9 @@ Home is laid out by unit: **Start here**, **Engine ECU** and **ABS**.
 - **ECU info:** the map and tune names and part number, read once and kept.
 - **Top bar:** cable, power and network status, the clock, screen brightness and power off.
 - **Network and SSH:** the Pi's address, the SSH command and the fallback hotspot's details.
-- **Update tools:** pulls the latest discovery2-diag and openhood.
+- **Update:** installs the latest launcher from GitHub, with a trial run first, a backup and Roll
+  back (or `launcher.py --update` over SSH). Update tools pulls the latest discovery2-diag and
+  openhood.
 
 | Quick check | Fault codes |
 |---|---|
@@ -61,6 +63,10 @@ The rule is that nothing may brick or change the engine ECU. In short:
   answer "Blocked".
 - **The web server only listens on 127.0.0.1,** checks the Host header and needs `X-Launcher: 1` on
   every POST.
+- **A launcher update can't land half done.** The Pi reads its GitHub repo with a read-only deploy
+  key. A new `launcher.py` has to compile and serve the page in a trial run before it replaces the
+  old one, which is backed up first. It won't install while the cable is in use, and the restart
+  waits for any job on the cable to finish.
 
 The full rules, what's known about the truck and the open work are in [CLAUDE.md](CLAUDE.md).
 
@@ -117,7 +123,7 @@ python3 -m pytest
 ```
 
 Run `tools/run-dev.sh` once first so discovery2-diag is in `test/devhome`, or point `TD5_D2_DIR` at
-a checkout. The suite takes about 6 minutes.
+a checkout. The suite takes about 7 minutes.
 
 - **Guard tests** (`tests/test_guards.py`) start each helper through the launcher against a fake
   serial port that records every write, then try every forbidden request by every route to the port.

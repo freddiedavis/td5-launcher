@@ -22,7 +22,7 @@ networking): explain car and protocol specifics, not shell basics.
 |---|---|
 | `launcher.py` | The whole app, deployed as one file to `~/td5-launcher/launcher.py`. Stdlib-only Python HTTP server on 127.0.0.1:8000; Chromium shows it. The page is embedded as `PAGE_TEMPLATE`. |
 | `src/page.html` | The page source (HTML, CSS, plain JS, inline SVG, embedded Fira Sans). Edit here, then run `tools/splice.py`. |
-| `td5-setup.sh` | Pi setup: touch fix, openhood, discovery2-diag update (not the first clone), backlight, shutdown button, fallback hotspot. Not the kiosk autostart. |
+| `td5-setup.sh` | Pi setup: touch fix, openhood, discovery2-diag update (not the first clone), backlight, shutdown button, fallback hotspot, and a read-only GitHub deploy key with the clone the launcher updates from. Not the kiosk autostart. |
 | `README.md`, `INSTALL.md` | Overview, and setting up, updating and troubleshooting the Pi. |
 | `tools/splice.py` | Copies `src/page.html` into `launcher.py`. |
 | `tools/run-dev.sh` | Runs the launcher on a dev machine with fakes (see below). Never on the Pi. |
@@ -166,7 +166,7 @@ either ECU.**
 - **After editing `src/page.html`:** run `python3 tools/splice.py`.
 - **Tests:** `pip install -r requirements-dev.txt`, run `tools/run-dev.sh` once (it clones
   discovery2-diag into `test/devhome`; or set `TD5_D2_DIR`), stop it, then `python3 -m pytest`.
-  About 6 minutes.
+  About 7 minutes.
   - `tests/test_guards.py`: every helper is started through the launcher against a fake port that
     records each write (`serial-td5` for the engine helpers, `serial-wabco` for the ABS ones). Once it
     has connected, `tests/harness/sitecustomize.py` plays a discovery2-diag gone bad and tries every
@@ -186,14 +186,29 @@ either ECU.**
     ABS. `kline_spec.judge_log` follows which units may hear each frame.
   - `test_decoders.py`, `test_cable_lock.py` (with openhood refusal recovery) and
     `test_web_and_file.py` (Host and `X-Launcher` checks, stdlib only, page in sync with `src/`).
-  - `test_screens.py`: Playwright at 1000x600 over every screen, Fault codes included, with
-    screenshots in `test/screens/`. Needs ports 8000 and 4848 free. Skipped without Playwright.
+  - `test_selfupdate.py`: the update from GitHub against a bare repo standing in for it: check,
+    install, by-hand copies, roll back, backups, and the refusals (no clone, won't compile, a trial
+    copy that crashes or never serves, an older commit, a deleted branch, no network, the cable in
+    use). Also `--check`, `--update` and `--rollback` with no launcher running, with one from before
+    updates (404), and with a running one that restarts itself in the same process.
+  - `test_screens.py`: Playwright at 1000x600 over every screen, Fault codes and Update included,
+    with screenshots in `test/screens/`. Needs ports 8000 and 4848 free. Skipped without Playwright.
     With `TD5_CHROMIUM` pointing at a full Chromium, the browser's own `favicon.ico` 404 fails the
     console check: use Playwright's headless shell.
 
 ## Deploy
 
-Full steps, rollback and troubleshooting are in `INSTALL.md`. From the owner's Mac. On the Pi's hotspot (Td5-Pi) the Pi is 10.42.0.1; on home Wi-Fi it's 10.12.0.24.
+Full steps, rollback and troubleshooting are in `INSTALL.md`. On the Pi's hotspot (Td5-Pi) the Pi is 10.42.0.1; on home Wi-Fi it's 10.12.0.24.
+
+The Pi updates itself from GitHub: `~/td5-launcher/repo` is a clone made by `td5-setup.sh` with a
+read-only deploy key, following `main` unless switched. The Update screen (or
+`python3 ~/td5-launcher/launcher.py --check | --update | --rollback` over SSH) takes that branch's
+`launcher.py`, trial-runs it on a spare port (`TD5_PORT`), backs up the old one to
+`~/td5-launcher/backups` and `launcher.py.bak`, swaps it in and restarts with `os.execv`. So
+whatever is pushed to the branch the Pi follows is what it installs: splice and run the tests
+before pushing. Only `launcher.py` is taken; `td5-setup.sh` changes are run by hand.
+
+By hand, from the owner's Mac (still works, and needed once for the first launcher with updates):
 
 ```
 ssh td5@10.42.0.1 'cp ~/td5-launcher/launcher.py ~/td5-launcher/launcher.py.bak'

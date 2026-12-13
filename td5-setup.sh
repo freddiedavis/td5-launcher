@@ -8,6 +8,8 @@
 #  4. Screen brightness writable by the video group, for the launcher's Screen button.
 #  5. Shutdown button: hold a button between GPIO3 (pin 5) and ground (pin 9) for 2 s.
 #  6. Fallback Wi-Fi hotspot "Td5-Pi" when no network turns up within a minute of boot.
+#  7. Launcher updates from GitHub: a read-only deploy key, and a clone in ~/td5-launcher/repo.
+#     TD5_REPO and TD5_BRANCH change the repo and the branch the clone first follows.
 set -euo pipefail
 
 if [ "$(id -u)" -eq 0 ]; then
@@ -38,9 +40,9 @@ sed -i 's/mouseEmulation="yes"/mouseEmulation="no"/' "$RC"
 note "touch devices with mouse emulation off: $(grep -c 'mouseEmulation="no"' "$RC" || true)"
 
 step "2. Packages and openhood"
-if ! sudo apt-get install -y -qq git nodejs npm python3-gpiozero >/dev/null; then
+if ! sudo apt-get install -y -qq git openssh-client nodejs npm python3-gpiozero >/dev/null; then
   sudo apt-get update -qq
-  sudo apt-get install -y -qq git nodejs npm python3-gpiozero >/dev/null
+  sudo apt-get install -y -qq git openssh-client nodejs npm python3-gpiozero >/dev/null
 fi
 NODE_MAJOR=$(node -v | sed 's/^v\([0-9]*\).*/\1/')
 if [ "$NODE_MAJOR" -lt 20 ]; then
@@ -174,10 +176,78 @@ EOF
   note "hotspot $SSID ready on $WIFI_DEV (starts by itself only when there's no network)"
 fi
 
+step "7. Launcher updates from GitHub"
+REPO="$L/repo"
+REPO_URL=${TD5_REPO:-git@github.com-td5-launcher:freddiedavis/td5-launcher.git}
+BRANCH=${TD5_BRANCH:-main}
+KEY="$HOME/.ssh/td5_launcher_deploy"
+UPDATES="not set up (see step 7)"
+rgit() { GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="ssh -o BatchMode=yes -o ConnectTimeout=15" git "$@"; }
+reach() { rgit ls-remote "$REPO_URL" HEAD >/dev/null 2>&1; }
+install -d -m 700 "$HOME/.ssh"
+if [ ! -f "$KEY" ]; then
+  ssh-keygen -q -t ed25519 -N "" -C "td5-launcher updates, $(hostname)" -f "$KEY"
+  note "made a deploy key: $KEY"
+fi
+if ! grep -qx 'Host github.com-td5-launcher' "$HOME/.ssh/config" 2>/dev/null; then
+  printf '\n# Td5 launcher updates: a read-only deploy key for its GitHub repo\nHost github.com-td5-launcher\n  HostName github.com\n  User git\n  IdentityFile %s\n  IdentitiesOnly yes\n' \
+    "$KEY" >> "$HOME/.ssh/config"
+  chmod 600 "$HOME/.ssh/config"
+  note "added github.com-td5-launcher to ~/.ssh/config"
+fi
+if ! ssh-keygen -F github.com -f "$HOME/.ssh/known_hosts" >/dev/null 2>&1; then
+  # GitHub's host keys from its API over HTTPS, rather than trusting whatever answers first.
+  if GH_KEYS=$(python3 -c 'import json, urllib.request
+meta = json.load(urllib.request.urlopen("https://api.github.com/meta", timeout=20))
+print("\n".join("github.com " + k for k in meta["ssh_keys"]))' 2>/dev/null) && [ -n "$GH_KEYS" ]; then
+    printf '%s\n' "$GH_KEYS" >> "$HOME/.ssh/known_hosts"
+    note "added GitHub's host keys to ~/.ssh/known_hosts"
+  fi
+fi
+REACHED=no
+case "$REPO_URL" in *github.com*) HOSTKEYS=$(ssh-keygen -F github.com -f "$HOME/.ssh/known_hosts" >/dev/null 2>&1 && echo yes || echo no) ;;
+  *) HOSTKEYS=yes ;; esac
+if [ "$HOSTKEYS" = no ]; then
+  note "WARNING: couldn't get GitHub's host keys. Check the Pi is online (home Wi-Fi, not the"
+  note "hotspot), then run this again."
+elif reach; then
+  REACHED=yes
+else
+  note "GitHub doesn't know this Pi's key yet. Add it to the repo, read-only:"
+  note "  github.com, the td5-launcher repo, Settings, Deploy keys, Add deploy key."
+  note "  Title: $(hostname). Leave \"Allow write access\" off. The key is this one line:"
+  echo
+  cat "$KEY.pub"
+  echo
+  while [ -t 0 ]; do
+    read -r -p "   Press Enter once it's added, or type s and Enter to skip: " ANS || break
+    [ "$ANS" = s ] && break
+    if reach; then REACHED=yes; break; fi
+    note "still no access. Check the key went on the td5-launcher repo, then try again."
+  done
+fi
+if [ "$REACHED" = yes ]; then
+  if [ -d "$REPO/.git" ]; then
+    git -C "$REPO" remote set-url origin "$REPO_URL"
+    UPDATES="ready, following $(git -C "$REPO" rev-parse --abbrev-ref HEAD)"
+  elif rgit clone -q --branch "$BRANCH" "$REPO_URL" "$REPO"; then
+    UPDATES="ready, following $BRANCH"
+  else
+    note "WARNING: the clone failed. Paste the error above to Claude."
+  fi
+  note "updates: $UPDATES"
+elif [ "$HOSTKEYS" = yes ]; then
+  note "SKIPPED: no access to GitHub yet. Run this script again once the key is added."
+fi
+
 step "Done"
 note "Hotspot:   Td5-Pi, password ${PASS:-not set up}"
 note "SSH there: ssh $ME@10.42.0.1"
 note "Button:    GPIO3 is pin 5, ground is pin 9 (pin 6 is often used by the screen's power)"
+note "Updates:   $UPDATES"
+case "$UPDATES" in ready*)
+  note "           Update on the Home screen, or over SSH: python3 ~/td5-launcher/launcher.py --update" ;;
+esac
 if [ "$PI5" = yes ]; then
   note "Clock:     a Pi 5 keeps time with the RTC battery on its BAT connector. If it's the"
   note "           rechargeable official one, add dtparam=rtc_bbat_vchg=3000000 to $CFG"
