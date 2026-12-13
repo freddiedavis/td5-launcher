@@ -11,7 +11,7 @@ and shows live engine data.
 
 ## What it does
 
-Home is laid out by unit: **Start here**, **Engine ECU** and **ABS**.
+Home has Quick check and Fault codes first, then a column for each unit: **Engine ECU** and **ABS**.
 
 - **Quick check:** both units' fault codes, the battery (charged, or charging with the engine
   running) and the coolant, read in one go and shown on one page. Read-only.

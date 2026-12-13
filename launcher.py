@@ -3486,6 +3486,7 @@ PAGE_TEMPLATE = r"""<!doctype html>
   .tile.wide svg { flex:none; }
 
   /* ---- message and network ---- */
+  .net-body { display:flex; flex-direction:column; align-items:center; gap:14px; margin-top:28px; text-align:center; }
   .center { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:14px; text-align:center; }
   .center > * { max-width:min(760px, 100%); }
   .center pre { width:min(900px, 100%); max-width:none; }
@@ -3532,11 +3533,10 @@ PAGE_TEMPLATE = r"""<!doctype html>
   <section id="chooser" class="panel">
     <div class="home3">
       <div class="col">
-        <h2>Start here</h2>
         <button type="button" class="tile hero" id="open-quick">
           <span class="lamp sm" id="lamp-quick">Not run</span>
           <b>Quick check</b>
-          <span class="desc">Engine and ABS fault codes, the battery and the coolant, in one go. Read-only, about two minutes.</span>
+          <span class="desc">Engine and ABS fault codes.</span>
           <span class="go">Run it</span>
         </button>
         <button type="button" class="item" id="open-faults">
@@ -3563,11 +3563,11 @@ PAGE_TEMPLATE = r"""<!doctype html>
         </button>
         <button type="button" class="item" id="open-brake">
           <span class="lamp" id="lamp-brake">Not run</span>
-          <span><b>Brake switch</b><span class="desc">Four pedal readings, with a pass or fail.</span></span>
+          <span><b>Brake switch</b><span class="desc">Pedal sensor readings, with a pass or fail.</span></span>
         </button>
         <button type="button" class="item" id="open-ecu">
           <span class="lamp" id="lamp-ecu">Not read</span>
-          <span><b>ECU info</b><span class="desc">Map and tune names, part number. Read once and kept.</span></span>
+          <span><b>ECU info</b><span class="desc">Map and tune names.</span></span>
         </button>
       </div>
       <div class="col">
@@ -3578,7 +3578,7 @@ PAGE_TEMPLATE = r"""<!doctype html>
         </button>
         <button type="button" class="item" id="open-pump">
           <span class="lamp" id="lamp-pump">Not run</span>
-          <span><b>Pump run</b><span class="desc">Runs the ABS pump once, with the wheels still.</span></span>
+          <span><b>Pump run</b><span class="desc">Runs the ABS pump once.</span></span>
         </button>
         <button type="button" class="item" id="open-bleed">
           <span class="lamp" id="lamp-bleed">Not run</span>
@@ -3673,6 +3673,7 @@ PAGE_TEMPLATE = r"""<!doctype html>
 
   <section id="gauges" class="panel" hidden>
     <div class="g-bar">
+      <button type="button" class="btn back">Back</button>
       <nav class="seg" aria-label="Gauge pages">
         <button type="button" data-gpage="drive" aria-pressed="true">Driving</button>
         <button type="button" data-gpage="check" aria-pressed="false">Engine check</button>
@@ -3730,13 +3731,15 @@ PAGE_TEMPLATE = r"""<!doctype html>
     </div>
   </section>
 
-  <section id="network" class="panel center" hidden>
-    <h1>Network and SSH</h1>
-    <dl id="net-list"></dl>
-    <p class="note" id="net-note"></p>
-    <div class="row">
-      <button type="button" class="btn primary" id="hotspot-toggle" hidden></button>
+  <section id="network" class="panel work" hidden>
+    <div class="panel-head">
       <button type="button" class="btn back">Back</button>
+      <h1>Network and SSH</h1>
+      <button type="button" class="btn primary" id="hotspot-toggle" hidden></button>
+    </div>
+    <div class="net-body">
+      <dl id="net-list"></dl>
+      <p class="note" id="net-note"></p>
     </div>
   </section>
 
@@ -3868,10 +3871,32 @@ const $ = (s) => document.querySelector(s);
 const view = $("#view");
 const NAMES = { d2: "Dashboard", openhood: "openhood" };
 let poll = null, busy = false, lastHealth = null;
+let ohPage = false;  // openhood's own page was opened (All values, Other tools), not only Gauges
 let runId = null;   // the launcher's: a new one means it restarted (an update), so reload
 let liveOn = false;  // the live ABS view has a session open on the Pi
 
+// Back goes to the screen you came from (Home if none), not always Home. Each screen notes where
+// it was opened from; going back doesn't note anything, so Back then Back walks back out.
+const REOPEN = {
+  chooser: () => goHome(), quick: () => openQuick(), faults: () => openFaults(), abs: () => openAbs(),
+  brake: () => openBrake(), ecu: () => openEcu(), outputs: () => openBench("engine"), bleed: () => openBench("abs"),
+  gauges: () => openGauges(), network: () => openNetwork(), updates: () => openUpdates(),
+  abslive: () => openAbsLive(), abstool: () => openAbsJob(absJob),
+};
+let here = "chooser", backing = null;
+const cameFrom = {};
+function goBack() {
+  const to = cameFrom[here] && REOPEN[cameFrom[here]] ? cameFrom[here] : "chooser";
+  backing = to;
+  REOPEN[to]();
+}
+
 function show(which) {
+  if (which !== "message" && which !== here) {      // the message screen has its own Back
+    if (backing === which) backing = null;
+    else cameFrom[which] = here;
+    here = which;
+  }
   for (const id of ["chooser", "gauges", "network", "brake", "abs", "abstool", "abslive", "ecu", "faults", "quick",
                     "outputs", "bleed", "updates", "message"]) $("#" + id).hidden = which !== id;
   // Leaving a bench's screen lets go of its unit (the Pi also does after 20 s unseen).
@@ -3925,6 +3950,7 @@ async function api(path, method = "GET") {
 
 /* ---- tools ---- */
 function openTool(st) {
+  if (st.tool === "openhood") ohPage = true;
   toolTabs(st.tool);
   setActive(st.tool);
   if (view.dataset.src !== st.url) { view.src = st.url; view.dataset.src = st.url; }
@@ -3969,12 +3995,12 @@ function brakeLamp(st) {
   return ["", "Not run"];
 }
 const faultCount = (b) => (b && b.faults ? b.faults.length : 0);
-function absLamp(st) {
-  if (!st) return ["", "Not run"];
+function absLamp(st, idle = "Not run") {
+  if (!st) return ["", idle];
   if (st.running) return ["check busy", "Checking"];
   if (st.error) return ["check", "Didn't finish"];
   const r = st.result;
-  if (!r) return ["", "Not run"];
+  if (!r) return ["", idle];
   if (r.blocked && r.blocked.length) return ["fail", "Stopped"];
   if (!r.answered) return ["check", "No answer"];
   const cur = faultCount(r.current), stored = faultCount(r.logged);
@@ -3988,7 +4014,8 @@ async function goHome() {
     "/api/ecuinfo", "/api/enginefaults", "/api/abstools", "/api/bench/engine", "/api/bench/abs"]
     .map((p) => api(p).catch(() => null)));
   const running = st && st.tool && st.state !== "exited" ? st.tool : null;
-  $("#running").textContent = running ? `${NAMES[running]} is running.` : "One thing uses the cable at a time.";
+  $("#running").textContent = !running ? ""
+    : running === "openhood" && !ohPage ? "openhood is running for Gauges." : `${NAMES[running]} is running.`;
   $("#stop").hidden = !running;
   toolTabs(running);
   setLamp($("#lamp-brake"), brakeLamp(bt));
@@ -4170,6 +4197,7 @@ function readout(res, base) {
 
 function renderBrake(state, readingStep) {
   const r = state.results || {}, base = r.released;
+  $("#bt-reset").hidden = !Object.keys(r).length;
   const next = BT_STEPS.findIndex(([key]) => !r[key]);
   const list = $("#bt-steps");
   list.replaceChildren(...BT_STEPS.map(([key, title, hint], i) => {
@@ -4317,7 +4345,7 @@ async function runAbs() {
 /* ---- ABS tools: clear codes, pump run, live view ---- */
 const ABS_JOBS = {
   clear: {
-    title: "Clear ABS codes", go: "Clear codes", danger: false, lamp: "Clear",
+    title: "Clear ABS codes", go: "Clear codes", danger: false,
     points: [
       "Ignition on, engine off, truck standing still.",
       "It wipes the ABS unit's fault memory, current and stored. It can't fix anything: a fault that's " +
@@ -4328,7 +4356,7 @@ const ABS_JOBS = {
       "Up to a minute while the ABS unit wakes up.",
   },
   pump: {
-    title: "Run the ABS pump", go: "Run pump", danger: true, lamp: "Pump",
+    title: "Run the ABS pump", go: "Run pump", danger: true,
     points: [
       "Parked on level ground, handbrake on, engine off, ignition on.",
       "Keep your foot off the brake pedal.",
@@ -4361,7 +4389,7 @@ function openAbsJob(job) {
   go.className = "btn " + (j.danger ? "danger solid" : "primary");
   $("#abstool-raw-wrap").hidden = true;
   $("#abstool-body").innerHTML = `<div class="confirm${j.danger ? " danger" : ""}">` +
-    `<span class="lamp check">${esc(j.lamp)}</span><div><ol>${j.points.map((p) => `<li>${esc(p)}</li>`).join("")}</ol>` +
+    `<span class="lamp">Not run</span><div><ol>${j.points.map((p) => `<li>${esc(p)}</li>`).join("")}</ol>` +
     `<p class="fine">${esc(j.fine)}</p></div></div>`;
 }
 
@@ -5051,7 +5079,7 @@ function engineBody(st) {
 }
 
 function absLampOf(src, st) {
-  if (src === "check") return absLamp(st);
+  if (src === "check") return absLamp(st, "Not read");
   if (st.running) return ["check busy", "Clearing"];
   if (st.error || !st.result) return ["check", "No answer"];
   const cur = blockOf(st.result, "after", "current"), log = blockOf(st.result, "after", "logged");
@@ -5176,7 +5204,10 @@ function pumpLamp(t) {
   return ["check", r.noreply ? "No reply" : "Refused"];
 }
 function toolTabs(running) {
-  document.querySelectorAll("header [data-tool]").forEach((b) => { b.hidden = b.dataset.tool !== running; });
+  if (running !== "openhood") ohPage = false;
+  document.querySelectorAll("header [data-tool]").forEach((b) => {
+    b.hidden = b.dataset.tool !== running || (running === "openhood" && !ohPage);
+  });
 }
 
 /* ---- quick check: both fault reads, the battery and the coolant, then one summary ---- */
@@ -5219,7 +5250,7 @@ function renderQuick(eng, chk, ecu) {
     engFine = counted([...(block.current || []), ...(block.stored || [])]).map((f) => f.text).slice(0, 4).join("; ");
   }
   const ar = chk && chk.result;
-  let absText = "Not read yet.", absFine = "", absL = absLamp(chk);
+  let absText = "Not read yet.", absFine = "", absL = absLamp(chk, "Not read");
   if (qc.chain === "engine") absText = "Waiting for the engine ECU.";
   else if (chk && chk.running) absText = "Waking the ABS unit. It can take a minute or more.";
   else if (chk && chk.error) absText = chk.error;
@@ -5459,7 +5490,7 @@ $("#peak-reset").addEventListener("click", () => { resetSession(); });
 document.querySelectorAll("[data-gpage]").forEach((b) => b.addEventListener("click", () => showGaugePage(b.dataset.gpage)));
 document.querySelectorAll("[data-tool]").forEach((b) => b.addEventListener("click", () => launch(b.dataset.tool)));
 $("#home").addEventListener("click", goHome);
-document.querySelectorAll(".back").forEach((b) => b.addEventListener("click", goHome));
+document.querySelectorAll(".back").forEach((b) => b.addEventListener("click", goBack));
 $("#stop").addEventListener("click", async () => {
   try { await api("/api/stop", "POST"); } catch (e) {}
   setActive(null); clearView(); goHome();
@@ -5477,8 +5508,8 @@ $("#abs-live-btn").addEventListener("click", openAbsLive);
 $("#abs-clear-btn").addEventListener("click", () => openAbsJob("clear"));
 $("#abs-pump-btn").addEventListener("click", () => openAbsJob("pump"));
 $("#abstool-go").addEventListener("click", runAbsJob);
-$("#abstool-back").addEventListener("click", openAbs);
-$("#abslive-back").addEventListener("click", openAbs);
+$("#abstool-back").addEventListener("click", goBack);
+$("#abslive-back").addEventListener("click", goBack);
 $("#abslive-go").addEventListener("click", toggleLive);
 $("#open-ecu").addEventListener("click", openEcu);
 $("#ecu-run").addEventListener("click", runEcu);

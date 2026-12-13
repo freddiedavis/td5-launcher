@@ -192,7 +192,9 @@ either ECU.**
     use). Also `--check`, `--update` and `--rollback` with no launcher running, with one from before
     updates (404), and with a running one that restarts itself in the same process.
   - `test_screens.py`: Playwright at 1000x600 over every screen, Fault codes and Update included,
-    with screenshots in `test/screens/`. Needs ports 8000 and 4848 free. Skipped without Playwright.
+    with screenshots in `test/screens/`. Also that Back goes to the screen you came from (Pump run
+    from Home goes back Home, from ABS check back to ABS check), and Back, Back walks back out.
+    Needs ports 8000 and 4848 free. Skipped without Playwright.
     With `TD5_CHROMIUM` pointing at a full Chromium, the browser's own `favicon.ico` 404 fails the
     console check: use Playwright's headless shell.
 
