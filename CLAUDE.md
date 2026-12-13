@@ -191,10 +191,15 @@ either ECU.**
     copy that crashes or never serves, an older commit, a deleted branch, no network, the cable in
     use). Also `--check`, `--update` and `--rollback` with no launcher running, with one from before
     updates (404), and with a running one that restarts itself in the same process.
-  - `test_screens.py`: Playwright at 1000x600 over every screen, Fault codes and Update included,
-    with screenshots in `test/screens/`. Also that Back goes to the screen you came from (Pump run
-    from Home goes back Home, from ABS check back to ABS check), and Back, Back walks back out.
-    Needs ports 8000 and 4848 free. Skipped without Playwright.
+  - `test_history.py`: what's saved and what isn't (no answer, pump runs), reports grouping by the
+    15-minute gap, reg and mileage checks, report ids that can't leave the folder, the report page
+    (escaped), its PDF through Playwright's Chromium, the USB copy through the fake `lsblk` and
+    `udisksctl` (and never the boot disk), and clearing each kind of log.
+  - `test_screens.py`: Playwright at 1000x600 over every screen, Fault codes, Update, History (with
+    the keypad, a PDF and a USB copy) and Storage included, with screenshots in `test/screens/`.
+    Also that Back goes to the screen you came from (Pump run from Home goes back Home, from ABS
+    check back to ABS check), and Back, Back walks back out. Needs ports 8000 and 4848 free.
+    Skipped without Playwright. The launcher's PDFs use Playwright's Chromium (`TD5_CHROMIUM_BIN`).
     With `TD5_CHROMIUM` pointing at a full Chromium, the browser's own `favicon.ico` 404 fails the
     console check: use Playwright's headless shell.
 
@@ -219,7 +224,10 @@ ssh -t td5@10.42.0.1 sudo reboot
 ```
 
 Logs on the Pi:
-- `~/td5-logs`: tool logs and recorded drives.
+- `~/td5-logs`: tool logs (a big one rolls over to `.log.old` when the tool next starts) and recorded drives.
+- `~/td5-logs/history`: the fault history, one JSON a report, plus PDFs. Saved by `History.add` at
+  the end of the engine read and clear, the ABS check and the ABS clear (not the pump run or live view).
+- `~/td5-launcher/vehicle.json`: the reg from the History screen.
 - `~/discovery2-diag/logs`: raw K-line traffic.
 - `~/td5-launcher/ecu-info.json`: the ECU info read.
 
@@ -237,6 +245,5 @@ The Pi has no time source on its hotspot, so log timestamps can be days out.
    a C library) would go around them, the Dashboard's included. Rerun the guard tests after an
    update.
 3. **Record** should refuse, or say so, when openhood isn't connected. Today that gives an empty CSV.
-4. **Tidy-up:** `LOG_DIR` is defined twice in `launcher.py`. The second one wins (`~/td5-logs`).
-5. **Maybe:** shut down when the ignition goes off (CarPiHAT PRO 5 or Witty Pi 5), once the owner
+4. **Maybe:** shut down when the ignition goes off (CarPiHAT PRO 5 or Witty Pi 5), once the owner
    picks the hardware.

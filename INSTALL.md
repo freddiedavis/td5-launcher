@@ -287,7 +287,7 @@ The Pi in the truck was set up as hostname `MA`, user `musicassistant`. There ar
 to `td5-diagnostic` / `td5`.
 
 **A fresh card (simplest).** Follow this guide on a new card, then copy across anything you want to
-keep: `~/td5-logs`, `~/td5-launcher/ecu-info.json` and, to keep the same hotspot password,
+keep: `~/td5-logs`, `~/td5-launcher/ecu-info.json`, `~/td5-launcher/vehicle.json` and, to keep the same hotspot password,
 `~/td5-launcher/hotspot.txt` (copy it before running the setup script). The old card stays as it is,
 so going back is a card swap.
 
@@ -409,6 +409,17 @@ ssh -L 8000:127.0.0.1:8000 td5@10.42.0.1
 
 | Path | What's in it |
 |---|---|
-| `~/td5-logs` | Each tool's output, and recorded drives (`drive-*.csv`). |
+| `~/td5-logs` | Each tool's output, and recorded drives (`drive-*.csv`). A tool log over 5 MB is moved to `<tool>.log.old` the next time the tool starts. |
+| `~/td5-logs/history` | The fault history: a JSON file a report, and its PDF once made. |
+| `~/td5-launcher/vehicle.json` | The reg typed on the History screen. |
 | `~/discovery2-diag/logs` | Raw K-line traffic from the Dashboard (`--raw-log`). |
 | `~/td5-launcher/ecu-info.json` | The last ECU info read. |
+
+History, then **Storage**, shows how much each takes and clears it after a confirm. The tool logs are
+emptied rather than deleted, so a tool that's running keeps writing. The Dashboard's raw logs can't
+be cleared while it runs, and a drive that's being recorded is kept.
+
+**Copy to USB** looks for a USB stick (FAT, exFAT, NTFS or ext), never the disk the Pi boots from,
+mounts it with `udisksctl` if the desktop hasn't, copies into `td5-reports/` and unmounts it again.
+**Save PDF** runs Chromium headless (`chromium` or `chromium-browser`) with a profile of its own, so
+the screen's browser isn't disturbed. It takes a few seconds on a Pi.

@@ -8,11 +8,12 @@ The home screen has network details (hotspot, SSH) and an "Update tools" button.
 
 Runs as the desktop user (started from ~/.config/labwc/autostart), serves
 http://127.0.0.1:8000/ only, and uses nothing outside the Python standard library.
-Each tool's output goes to ~/td5-launcher/logs/<tool>.log.
+Each tool's output goes to ~/td5-logs/<tool>.log, with recorded drives and the fault history.
 """
 
 import getpass
 import glob
+import html
 import http.client
 import json
 import os
@@ -22,6 +23,7 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -31,7 +33,9 @@ PORT = int(os.environ.get("TD5_PORT") or 8000)   # TD5_PORT: only for an update'
 HOME = Path.home()
 USER = getpass.getuser()
 APP_DIR = HOME / "td5-launcher"
-LOG_DIR = APP_DIR / "logs"
+LOG_DIR = HOME / "td5-logs"             # tool logs, recorded drives, fault history
+OLD_LOG_DIR = APP_DIR / "logs"            # where older launchers kept tool logs
+TOOL_LOG_LIMIT = 5 * 1024 * 1024         # a bigger tool log becomes <tool>.log.old when it next starts
 HOTSPOT_FILE = APP_DIR / "hotspot.txt"   # written by td5-setup.sh
 HOTSPOT_CON = "td5-hotspot"               # NetworkManager connection name
 D2_DIR = HOME / "discovery2-diag"
@@ -300,6 +304,11 @@ class Manager:
             self._stop_locked()
             LOG_DIR.mkdir(parents=True, exist_ok=True)
             self.log_path = LOG_DIR / f"{tool}.log"
+            try:   # keep one old log, so a tool's output can't fill the SD card over the months
+                if self.log_path.stat().st_size > TOOL_LOG_LIMIT:
+                    self.log_path.replace(self.log_path.with_name(self.log_path.name + ".old"))
+            except OSError:
+                pass
             with open(self.log_path, "a", buffering=1) as log:
                 shown = " ".join("<read-only guard>" if "\n" in a else a for a in argv)
                 log.write(f"\n=== {time.strftime('%Y-%m-%d %H:%M:%S')}  {shown}\n")
@@ -1320,12 +1329,14 @@ class AbsCheck:
         self.log = ""
         self.started = 0.0
         self.finished = None   # monotonic time the last check ended, so the page can tell which came last
+        self.saved = None      # the History report the last check went into
 
     def state(self):
         with self.lock:
             return {"running": self.running, "progress": list(self.progress[-6:]),
                     "elapsed": int(time.monotonic() - self.started) if self.running else None,
-                    "result": self.result, "error": self.error, "log": self.log, "finished": self.finished}
+                    "result": self.result, "error": self.error, "log": self.log, "finished": self.finished,
+                    "saved": self.saved}
 
     def start(self):
         if not (D2_DIR / "src" / "d2diag" / "slabs").exists():
@@ -1339,6 +1350,7 @@ class AbsCheck:
                 return
             claim_cable("the ABS check")
             self.running, self.progress, self.result, self.error, self.log = True, [], None, None, ""
+            self.saved = None
             self.started = time.monotonic()
         threading.Thread(target=self._run, args=(cable,), daemon=True).start()
 
@@ -1374,6 +1386,9 @@ class AbsCheck:
                     self.log = "\n".join(lines[-15:])
                 else:
                     self.result = result
+            saved = HISTORY.add("abs_read", result)
+            with self.lock:
+                self.saved = saved
         except Exception as e:  # noqa: BLE001
             with self.lock:
                 self.error = f"{type(e).__name__}: {e}"
@@ -1550,6 +1565,7 @@ class AbsTools:
         self.progress, self.result, self.error, self.log = [], None, None, ""
         self.started = self.seen_at = 0.0
         self.finished = None
+        self.saved = None   # the History report the last clear went into
         self.frame, self.first, self.changes, self.flipped = None, None, [], {}
         self.turned = set()
 
@@ -1560,7 +1576,7 @@ class AbsTools:
             return {"mode": self.mode, "running": self.running, "progress": self.progress[-6:],
                     "elapsed": int(time.monotonic() - self.started) if self.running else None,
                     "result": self.result, "error": self.error, "log": self.log,
-                    "finished": self.finished, "live": self._live_locked()}
+                    "finished": self.finished, "live": self._live_locked(), "saved": self.saved}
 
     def _live_locked(self):
         f = self.frame
@@ -1628,7 +1644,7 @@ class AbsTools:
             claim_cable({"clear": "clearing ABS codes", "pump": "the ABS pump run",
                          "watch": "the ABS live view"}[mode])
             self.mode, self.running = mode, True
-            self.progress, self.result, self.error, self.log = [], None, None, ""
+            self.progress, self.result, self.error, self.log, self.saved = [], None, None, "", None
             self.started = self.seen_at = time.monotonic()
             self.frame, self.first, self.changes, self.flipped = None, None, [], {}
             self.turned = set()
@@ -1705,6 +1721,10 @@ class AbsTools:
                     self.result = result
                     if result.get("error"):
                         self.error, self.log = result["error"], "\n".join(lines[-15:])
+            if mode == "clear":
+                saved = HISTORY.add("abs_clear", result)
+                with self.lock:
+                    self.saved = saved
         except Exception as e:  # noqa: BLE001
             with self.lock:
                 self.error, self.log = f"{type(e).__name__}: {e}", "\n".join(lines[-15:])
@@ -1738,7 +1758,6 @@ PLAUSIBLE = {"rpm": (0, 6000), "speed": (0, 200), "battery": (6, 17), "coolant":
 RECORD_KEYS = ["rpm", "speed", "boost", "coolant", "fuelTemp", "airTemp", "maf", "fuel", "battery",
                "pedal", "pedal2", "pedal3", "pedalSupply", "idleError",
                "balance1", "balance2", "balance3", "balance4", "balance5", "ambientKpa", "brake", "clutch"]
-LOG_DIR = HOME / "td5-logs"
 RX_PEDAL = re.compile(r"<- ((?:[0-9A-F]{2} )*?)61 1B ((?:[0-9A-F]{2} ?)+)")
 
 
@@ -2365,12 +2384,13 @@ class EngineFaults:
         self.mode, self.running = None, False
         self.progress, self.result, self.error, self.log = [], None, None, ""
         self.started = 0.0
+        self.saved = None   # the History report the last job went into
 
     def state(self):
         with self.lock:
             return {"mode": self.mode, "running": self.running, "progress": self.progress[-6:],
                     "elapsed": int(time.monotonic() - self.started) if self.running else None,
-                    "result": self.result, "error": self.error, "log": self.log}
+                    "result": self.result, "error": self.error, "log": self.log, "saved": self.saved}
 
     def start(self, mode):
         if mode not in ("read", "clear"):
@@ -2387,7 +2407,7 @@ class EngineFaults:
             claim_cable({"read": "reading the engine fault codes",
                          "clear": "clearing the engine fault codes"}[mode])
             self.mode, self.running = mode, True
-            self.progress, self.result, self.error, self.log = [], None, None, ""
+            self.progress, self.result, self.error, self.log, self.saved = [], None, None, "", None
             self.started = time.monotonic()
         threading.Thread(target=self._run, args=(cable, mode), daemon=True).start()
 
@@ -2427,6 +2447,9 @@ class EngineFaults:
                     self.result = result
                     if result.get("error"):
                         self.error, self.log = result["error"], "\n".join(lines[-15:])
+            saved = HISTORY.add("engine_" + mode, result)
+            with self.lock:
+                self.saved = saved
         except Exception as e:  # noqa: BLE001
             with self.lock:
                 self.error, self.log = f"{type(e).__name__}: {e}", "\n".join(lines[-15:])
@@ -2981,6 +3004,520 @@ BENCHES = {
 }
 
 
+# --- Fault history: every finished fault read and clear, kept as a report -------------------
+# Fred, 13 Dec 2026: keep the fault codes as PDFs, with the reg, and a way to clear the logs so
+# they don't fill the SD card. Every engine or ABS read and clear that got an answer is saved.
+# Jobs less than REPORT_GAP apart go in one report, so a Quick check and the clear after it are
+# one sheet. A report is a JSON file in ~/td5-logs/history. Its PDF is made when asked, by the
+# Pi's own Chromium running headless, and can be copied to a USB stick. Nothing here touches the
+# cable or either ECU.
+
+HISTORY_DIR = LOG_DIR / "history"
+VEHICLE_FILE = APP_DIR / "vehicle.json"
+REPORT_GAP = 15 * 60
+REPORT_ID = re.compile(r"^\d{8}-\d{6}(?:-\d{1,3})?$")
+KEEP_JOB = {"engine_read": lambda r: "faults" in r, "engine_clear": lambda r: "before" in r,
+            "abs_read": lambda r: bool(r.get("answered")), "abs_clear": lambda r: "before" in r}
+DROP_KEYS = ("switch_blocks", "c1", "blocked", "log")
+USB_FSTYPES = {"vfat", "exfat", "ntfs", "ntfs3", "ext2", "ext3", "ext4"}
+USB_FOLDER = "td5-reports"
+
+
+def clean_reg(text):
+    reg = " ".join(str(text or "").upper().split())
+    if len(reg) > 10 or not re.fullmatch(r"[A-Z0-9 ]*", reg):
+        raise LaunchError("A reg is up to 10 letters, numbers and spaces.")
+    return reg
+
+
+def clean_mileage(value):
+    text = str(value if value is not None else "").replace(",", "").strip()
+    if not text:
+        return None
+    if not text.isdigit() or len(text) > 7:
+        raise LaunchError("Mileage is a whole number, up to 7 digits.")
+    return int(text)
+
+
+def write_json(path, obj):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".part")
+    tmp.write_text(json.dumps(obj, indent=1))
+    tmp.replace(path)
+
+
+def _counted(items):
+    return [f for f in items or [] if f.get("kind") != "aircon"]
+
+
+def engine_after(job):
+    """The engine fault block a job ended with: the read, or the read after a clear."""
+    r = job.get("result") or {}
+    return r.get("faults") if job["kind"] == "engine_read" else r.get("after")
+
+
+def abs_after(job):
+    """(current, stored) fault lists a job ended with; None for a list that didn't come back."""
+    r = job.get("result") or {}
+    if job["kind"] == "abs_read":
+        return tuple(None if not r.get(k) or "error" in r[k] else r[k].get("faults") or []
+                     for k in ("current", "logged"))
+    a = r.get("after") or {}
+    return tuple(None if a.get(k) is None else a.get(k + "_faults") or [] for k in ("current", "logged"))
+
+
+def report_summary(rep):
+    """What the History list shows for a report: the state each unit was left in."""
+    out = {k: rep.get(k) for k in ("id", "started", "updated", "reg", "mileage")}
+    out["clock_ok"] = all(j.get("clock_ok") for j in rep.get("jobs", []))
+    out["jobs"] = [j["kind"] for j in rep.get("jobs", [])]
+    out["engine"] = out["abs"] = None
+    for job in rep.get("jobs", []):
+        if job["kind"].startswith("engine"):
+            b = engine_after(job)
+            if b:
+                out["engine"] = {"current": len(_counted(b.get("current"))), "stored": len(_counted(b.get("stored")))}
+        else:
+            cur, sto = abs_after(job)
+            if cur is not None or sto is not None:
+                out["abs"] = {"current": len(cur or []), "stored": len(sto or [])}
+    out["pdf"] = (HISTORY_DIR / f"{rep['id']}.pdf").exists()
+    return out
+
+
+# The report page: the same file shows in the History screen and prints to the PDF.
+REPORT_CSS = """
+  @page { size:A4; margin:15mm 16mm 16mm; }
+  * { box-sizing:border-box; }
+  body { margin:0; color:#1f2c24; background:#fff; font:10.5pt/1.4 "Fira Sans", "DejaVu Sans", sans-serif; }
+  @media screen { body { padding:14px 16px 24px; font-size:15px; user-select:none; -webkit-user-select:none; } }
+  .head { display:flex; justify-content:space-between; align-items:flex-start; gap:16px;
+          border-bottom:3px solid #2d3e33; padding-bottom:8px; margin-bottom:10px; }
+  h1 { margin:0; font-size:1.7em; font-weight:800; line-height:1.1; }
+  .sub { margin:2px 0 0; color:#56615a; }
+  .reg { border:2px solid #1f2c24; border-radius:6px; padding:4px 10px; background:#f7d117;
+         font-size:1.5em; font-weight:800; letter-spacing:.04em; white-space:nowrap; }
+  .reg.none { background:#fff; color:#56615a; font-size:1em; font-weight:500; letter-spacing:0; }
+  table.facts { border-collapse:collapse; margin:0 0 6px; }
+  .facts th { text-align:left; padding:2px 14px 2px 0; color:#56615a; font-weight:600; vertical-align:top; white-space:nowrap; }
+  .facts td { padding:2px 0; }
+  .warn { color:#8a4b00; }
+  section { break-inside:avoid; border-top:1px solid #b5beb4; padding-top:6px; margin-top:12px; }
+  h2 { margin:0 0 4px; font-size:1.15em; font-weight:800; }
+  h2 .at { color:#56615a; font-weight:600; margin-right:8px; }
+  h3 { margin:6px 0 2px; font-size:.95em; font-weight:700; color:#56615a; }
+  ul { margin:0; padding-left:1.2em; }
+  li { margin:1px 0; }
+  .code { display:inline-block; min-width:3.6em; font-weight:700; }
+  p { margin:3px 0; }
+  .lead { font-weight:700; }
+  .fine { color:#56615a; font-size:.9em; }
+  .cols { display:grid; grid-template-columns:1fr 1fr; gap:14px; }
+  .foot { margin-top:18px; border-top:1px solid #b5beb4; padding-top:5px; color:#56615a; font-size:.85em; }
+"""
+
+
+def _when(t, fmt):
+    return time.strftime(fmt, time.localtime(t))
+
+
+def _fault_items(items, with_code):
+    if items is None:
+        return "<p>Didn't come back.</p>"
+    if not items:
+        return "<p>None.</p>"
+    if with_code:
+        rows = (f'<li><span class="code">{html.escape(f.get("code", ""))}</span>{html.escape(f.get("text", ""))}</li>' for f in items)
+    else:
+        rows = (f"<li>{html.escape(f.get('text', ''))}</li>" for f in items)
+    return "<ul>" + "".join(rows) + "</ul>"
+
+
+def _engine_lists(b, label=""):
+    if not b:
+        return "<p>Didn't come back.</p>"
+    cur, sto = b.get("current") or [], b.get("stored") or []
+    out = (f'<div class="cols"><div><h3>{label}Current faults</h3>{_fault_items(_counted(cur), False)}</div>'
+           f'<div><h3>{label}Stored faults</h3>{_fault_items(_counted(sto), False)}</div></div>')
+    ac = sorted({f["text"] for f in cur + sto if f.get("kind") == "aircon"})
+    if ac:
+        out += (f'<p class="fine">Also set: {html.escape(", ".join(ac))}. Normal on a Defender without air con, '
+                "so they don't count.</p>")
+    if b.get("unnamed"):
+        out += f'<p class="fine">Set bits with no name: {html.escape("; ".join(f["text"] for f in b["unnamed"]))}.</p>'
+    return out
+
+
+def _abs_lists(cur, sto, label=""):
+    return (f'<div class="cols"><div><h3>{label}Current faults</h3>{_fault_items(cur, True)}</div>'
+            f'<div><h3>{label}Stored faults</h3>{_fault_items(sto, True)}</div></div>')
+
+
+def _vitals(v):
+    if not v:
+        return ""
+    bits = []
+    if v.get("volts") is not None:
+        bits.append(f"Battery {v['volts']:.1f} V, " + ("engine running" if (v.get("rpm") or 0) > 400 else "engine off"))
+    if v.get("coolant") is not None:
+        bits.append(f"coolant {round(v['coolant'])}°C")
+    return f"<p>{html.escape(', '.join(bits))}.</p>" if bits else ""
+
+
+def _clear_outcome(r, unit):
+    if r.get("refused"):
+        return f"The {unit} refused the clear. Nothing was changed."
+    if r.get("noreply"):
+        return f"No reply from the {unit} to the clear, so it may or may not have cleared."
+    if r.get("done"):
+        return f"The {unit} cleared its fault codes."
+    return "It stopped before the clear."
+
+
+def _job_html(job):
+    kind, r = job["kind"], job.get("result") or {}
+    title = {"engine_read": "Engine ECU, fault codes read", "engine_clear": "Engine ECU, fault codes cleared",
+             "abs_read": "ABS, fault codes read", "abs_clear": "ABS, fault codes cleared"}[kind]
+    out = f'<section><h2><span class="at">{_when(job["at"], "%H:%M")}</span>{title}</h2>'
+    if kind == "engine_read":
+        out += _engine_lists(r.get("faults")) + _vitals(r.get("vitals"))
+    elif kind == "engine_clear":
+        out += f'<p class="lead">{html.escape(_clear_outcome(r, "engine ECU"))}</p>'
+        out += _engine_lists(r.get("before"), "Before: ")
+        out += _engine_lists(r.get("after"), "After: ") if r.get("after") else "<p>The read after the clear didn't come back.</p>"
+    elif kind == "abs_read":
+        out += _abs_lists(*abs_after(job))
+    else:
+        b = r.get("before") or {}
+        out += f'<p class="lead">{html.escape(_clear_outcome(r, "ABS unit"))}</p>'
+        out += _abs_lists(*(None if b.get(k) is None else b.get(k + "_faults") or [] for k in ("current", "logged")), "Before: ")
+        out += _abs_lists(*abs_after(job), "After: ")
+    return out + "</section>"
+
+
+def report_html(rep):
+    jobs = rep.get("jobs") or []
+    start, end = rep.get("started") or 0, rep.get("updated") or rep.get("started") or 0
+    day = _when(start, "%a %d %b %Y, %H:%M") + ("" if _when(end, "%H:%M") == _when(start, "%H:%M") else _when(end, " to %H:%M"))
+    if not all(j.get("clock_ok") for j in jobs):
+        day = (html.escape(day) + ' <span class="warn">(not confirmed: the Pi had no internet to set its clock, '
+               "so the date and time may be wrong)</span>")
+    else:
+        day = html.escape(day)
+    reg = rep.get("reg") or ""
+    facts = [("Date", day)]
+    if rep.get("mileage") is not None:
+        facts.append(("Mileage", f"{rep['mileage']:,} miles"))
+    ecu = rep.get("ecu") or {}
+    names = ", ".join(x for x in (ecu.get("part_number"), ecu.get("family") and f"{ecu['family']} ECU") if x)
+    tunes = ", ".join(f"{k} {ecu[v]}" for k, v in (("config tune", "config_tune"), ("fuel tune", "fuel_tune")) if ecu.get(v))
+    if names or tunes:
+        facts.append(("Engine ECU", html.escape(", ".join(x for x in (names, tunes) if x))))
+    if ecu.get("vin"):
+        facts.append(("VIN", html.escape(ecu["vin"])))
+    rows = "".join(f"<tr><th>{k}</th><td>{v}</td></tr>" for k, v in facts)
+    reg_html = f'<div class="reg">{html.escape(reg)}</div>' if reg else '<div class="reg none">No reg entered</div>'
+    body = (f'<div class="head"><div><h1>Fault report</h1><p class="sub">Land Rover Defender Td5</p></div>{reg_html}</div>'
+            f'<table class="facts">{rows}</table>' + "".join(_job_html(j) for j in jobs) +
+            '<p class="foot">Saved by the Td5 launcher. Fault codes are as the engine ECU and ABS unit reported '
+            "them.</p>")
+    return (f'<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Fault report {html.escape(rep["id"])}'
+            f"</title><style>{font_css()}{REPORT_CSS}</style></head><body>{body}</body></html>")
+
+
+def chromium_bin():
+    for exe in (os.environ.get("TD5_CHROMIUM_BIN"), shutil.which("chromium"), shutil.which("chromium-browser")):
+        if exe:
+            return exe
+    return None
+
+
+def print_pdf(page_html, out_path):
+    """Print a page to a PDF with headless Chromium, in its own profile so the screen's browser
+    isn't disturbed. Raises LaunchError if it can't."""
+    exe = chromium_bin()
+    if not exe:
+        raise LaunchError("Chromium isn't installed, so a PDF can't be made.")
+    with tempfile.TemporaryDirectory(prefix="td5-pdf-") as tmp:
+        src, pdf = Path(tmp, "report.html"), Path(tmp, "report.pdf")
+        src.write_text(page_html)
+        argv = [exe, "--headless", "--disable-gpu", "--no-first-run", "--no-default-browser-check",
+                "--disable-extensions", "--disable-sync", f"--user-data-dir={tmp}/profile",
+                "--no-pdf-header-footer", "--print-to-pdf-no-header", f"--print-to-pdf={pdf}", src.as_uri()]
+        if hasattr(os, "geteuid") and os.geteuid() == 0:
+            argv.insert(1, "--no-sandbox")   # Chromium won't run as root without it (only in tests)
+        _, out = run(argv, timeout=120)
+        if not pdf.exists() or pdf.stat().st_size < 200:
+            raise LaunchError("Chromium didn't make the PDF.", out[-2000:])
+        part = out_path.with_name(out_path.name + ".part")
+        shutil.copyfile(pdf, part)
+        part.replace(out_path)
+
+
+def usb_sticks():
+    """Partitions on USB drives the Pi could write a report to, never the disk it runs from."""
+    code, out = run(["lsblk", "-J", "-o", "NAME,PATH,TRAN,TYPE,FSTYPE,LABEL,SIZE,MOUNTPOINT"], timeout=10)
+    if code:
+        return []
+    try:
+        disks = json.loads(out).get("blockdevices") or []
+    except ValueError:
+        return []
+    found = []
+    for disk in disks:
+        if disk.get("tran") != "usb":
+            continue
+        parts = [disk] + list(disk.get("children") or [])
+        if any((p.get("mountpoint") or "") in ("/", "[SWAP]") or (p.get("mountpoint") or "").startswith("/boot")
+               for p in parts):
+            continue   # the Pi booted from this one
+        found += [p for p in parts if p.get("fstype") in USB_FSTYPES and p.get("path")]
+    return found
+
+
+def copy_to_usb(files):
+    """Copy [(source, name on the stick)] into td5-reports on the first USB stick. Mounts it if
+    it isn't, and unmounts it again after. Returns the message to show."""
+    sticks = usb_sticks()
+    if not sticks:
+        raise LaunchError("No USB stick found. Plug one into the Pi and try again.")
+    stick = sticks[0]
+    where, mounted = stick.get("mountpoint"), False
+    if not where:
+        code, out = run(["udisksctl", "mount", "-b", stick["path"], "--no-user-interaction"], timeout=30)
+        m = re.search(r" at (/\S.*?)\.?\s*$", out.strip())
+        if code or not m:
+            raise LaunchError("Couldn't open the USB stick.", out)
+        where, mounted = m.group(1), True
+    name = stick.get("label") or stick.get("name") or "the USB stick"
+    try:
+        dest = Path(where) / USB_FOLDER
+        dest.mkdir(exist_ok=True)
+        for src, as_name in files:
+            shutil.copyfile(src, dest / as_name)
+        os.sync()
+    except OSError as e:
+        raise LaunchError(f"Couldn't write to {name}: {e.strerror or e}.")
+    finally:
+        if mounted:
+            run(["udisksctl", "unmount", "-b", stick["path"], "--no-user-interaction"], timeout=30)
+    what = files[0][1] if len(files) == 1 else f"{len(files)} files"
+    return f"Copied {what} to {name}, in the {USB_FOLDER} folder. You can take the stick out."
+
+
+def _files(folder, pattern="*"):
+    try:
+        return [p for p in folder.glob(pattern) if p.is_file() and not p.is_symlink()]
+    except OSError:
+        return []
+
+
+def _size(files):
+    total = 0
+    for f in files:
+        try:
+            total += f.stat().st_size
+        except OSError:
+            pass
+    return total
+
+
+class History:
+    def __init__(self):
+        self.lock = threading.RLock()
+        self.busy = threading.Lock()   # one PDF or USB copy at a time
+
+    # --- the vehicle ---
+    def vehicle(self):
+        try:
+            v = json.loads(VEHICLE_FILE.read_text())
+        except (OSError, ValueError):
+            return {"reg": ""}
+        return {"reg": v.get("reg") or ""} if isinstance(v, dict) else {"reg": ""}
+
+    def set_reg(self, reg):
+        """The truck's reg: it goes on every new report, and on saved ones that have none yet."""
+        with self.lock:
+            v = {**self.vehicle(), "reg": clean_reg(reg)}
+            write_json(VEHICLE_FILE, v)
+            if v["reg"]:
+                for rid in self._ids():
+                    try:
+                        rep = self.get(rid)
+                    except LaunchError:
+                        continue
+                    if not rep.get("reg"):
+                        rep["reg"] = v["reg"]
+                        write_json(self._path(rid), rep)
+                        (HISTORY_DIR / f"{rid}.pdf").unlink(missing_ok=True)
+            return v
+
+    # --- reports ---
+    def _path(self, rid):
+        if not isinstance(rid, str) or not REPORT_ID.match(rid):
+            raise LaunchError("No such report.")
+        return HISTORY_DIR / f"{rid}.json"
+
+    def get(self, rid):
+        try:
+            rep = json.loads(self._path(rid).read_text())
+        except (OSError, ValueError):
+            raise LaunchError("That report has gone. It may have been deleted.")
+        return rep
+
+    def _ids(self):
+        return sorted((p.stem for p in _files(HISTORY_DIR, "*.json") if REPORT_ID.match(p.stem)), reverse=True)
+
+    def add(self, kind, result):
+        """Save a finished fault job. Called from the job's thread, so it never raises; returns the
+        report's id, or None if there was nothing worth saving."""
+        try:
+            if not result or not KEEP_JOB[kind](result):
+                return None
+            job = {"kind": kind, "at": time.time(), "clock_ok": clock_synced() is True,
+                   "result": {k: v for k, v in result.items() if k not in DROP_KEYS}}
+            ecu = (ECU.state().get("saved") or {}).get("info")
+            with self.lock:
+                ids = self._ids()
+                rep = None
+                if ids:
+                    try:
+                        last = self.get(ids[0])
+                        if 0 <= job["at"] - (last.get("updated") or 0) < REPORT_GAP:
+                            rep = last
+                    except LaunchError:
+                        pass
+                if rep is None:
+                    rid = _when(job["at"], "%Y%m%d-%H%M%S")
+                    n = 2
+                    while (HISTORY_DIR / f"{rid}.json").exists():
+                        rid, n = f"{_when(job['at'], '%Y%m%d-%H%M%S')}-{n}", n + 1
+                    rep = {"id": rid, "started": job["at"], "reg": self.vehicle()["reg"], "mileage": None, "jobs": []}
+                rep["jobs"].append(job)
+                rep["updated"] = job["at"]
+                if ecu:
+                    rep["ecu"] = ecu
+                write_json(self._path(rep["id"]), rep)
+                (HISTORY_DIR / f"{rep['id']}.pdf").unlink(missing_ok=True)   # out of date now
+                return rep["id"]
+        except Exception as e:  # noqa: BLE001
+            print(f"td5-launcher: couldn't save the fault history: {type(e).__name__}: {e}", file=sys.stderr)
+            return None
+
+    def listing(self):
+        reports = []
+        for rid in self._ids():
+            try:
+                reports.append(report_summary(self.get(rid)))
+            except LaunchError:
+                pass
+        return {"reports": reports, "vehicle": self.vehicle()}
+
+    def update(self, rid, body):
+        with self.lock:
+            rep = self.get(rid)
+            if "reg" in body:
+                rep["reg"] = clean_reg(body["reg"])
+            if "mileage" in body:
+                rep["mileage"] = clean_mileage(body["mileage"])
+            write_json(self._path(rid), rep)
+            (HISTORY_DIR / f"{rid}.pdf").unlink(missing_ok=True)
+            return report_summary(rep)
+
+    def delete(self, rid):
+        with self.lock:
+            path = self._path(rid)
+            path.unlink(missing_ok=True)
+            (HISTORY_DIR / f"{rid}.pdf").unlink(missing_ok=True)
+
+    # --- PDF and USB stick ---
+    def _hold(self):
+        if not self.busy.acquire(blocking=False):
+            raise LaunchError("Still making the last PDF or copy. Wait for it to finish.")
+
+    def _pdf_locked(self, rid):
+        pdf = HISTORY_DIR / f"{rid}.pdf"
+        rep = self.get(rid)
+        if not pdf.exists():
+            print_pdf(report_html(rep), pdf)
+        return pdf, rep
+
+    def pdf(self, rid):
+        self._hold()
+        try:
+            pdf, _ = self._pdf_locked(rid)
+            return {"file": str(pdf), "message": f"Saved the PDF on the Pi as {pdf}."}
+        finally:
+            self.busy.release()
+
+    def to_usb(self, rid):
+        self._hold()
+        try:
+            pdf, rep = self._pdf_locked(rid)
+            tag = "".join(c for c in rep.get("reg") or "" if c.isalnum()) or "td5"
+            name = f"{tag}-{_when(rep['started'], '%Y-%m-%d-%H%M')}.pdf"
+            return {"message": copy_to_usb([(pdf, name)])}
+        finally:
+            self.busy.release()
+
+    # --- storage: what the logs take up, and clearing them ---
+    def _groups(self):
+        rec = GAUGES.rec
+        recording = rec["path"] if rec else None
+        return {
+            "history": _files(HISTORY_DIR),
+            "drives": [p for p in _files(LOG_DIR, "drive-*.csv") if p != recording],
+            "logs": _files(LOG_DIR, "*.log") + _files(LOG_DIR, "*.log.old") + _files(OLD_LOG_DIR),
+            "d2logs": _files(D2_DIR / "logs"),
+        }
+
+    def storage(self):
+        groups = self._groups()
+        out = {k: {"count": len(v), "bytes": _size(v)} for k, v in groups.items()}
+        out["history"]["count"] = len(self._ids())
+        try:
+            du = shutil.disk_usage(LOG_DIR if LOG_DIR.exists() else HOME)
+            out["disk"] = {"free": du.free, "total": du.total}
+        except OSError:
+            out["disk"] = None
+        out["recording"] = GAUGES.rec is not None
+        d2 = MGR.status()
+        out["d2_running"] = d2.get("tool") == "d2" and d2.get("state") in ("starting", "ready")
+        return out
+
+    def clear(self, group):
+        groups = self._groups()
+        if group not in groups:
+            raise LaunchError("Unknown group.")
+        if group == "d2logs":
+            st = MGR.status()
+            if st.get("tool") == "d2" and st.get("state") in ("starting", "ready"):
+                raise LaunchError("The Dashboard is writing to these. Stop it first, then clear them.")
+        with self.lock:
+            for f in groups[group]:
+                try:
+                    if group == "logs" and f.parent == LOG_DIR and f.name.endswith(".log"):
+                        open(f, "w").close()   # a running tool appends to it, so empty it, don't delete it
+                    else:
+                        f.unlink()
+                except OSError:
+                    pass
+        return self.storage()
+
+    def drives_to_usb(self):
+        files = sorted(self._groups()["drives"])
+        if not files:
+            raise LaunchError("There are no recorded drives to copy.")
+        self._hold()
+        try:
+            return {"message": copy_to_usb([(f, f.name) for f in files])}
+        finally:
+            self.busy.release()
+
+
+HISTORY = History()
+
+
 # --- HTTP -----------------------------------------------------------------------------
 
 class Handler(BaseHTTPRequestHandler):
@@ -3037,6 +3574,16 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, bench.state())
         if self.path == "/api/enginefaults":
             return self._json(200, ENGINE_FAULTS.state())
+        if self.path == "/api/history":
+            return self._json(200, HISTORY.listing())
+        if self.path == "/api/storage":
+            return self._json(200, HISTORY.storage())
+        m = re.fullmatch(r"/api/history/([0-9-]+)/report", self.path.split("?", 1)[0])   # ?v= is for the page
+        if m:
+            try:
+                return self._send(200, report_html(HISTORY.get(m.group(1))), "text/html; charset=utf-8")
+            except LaunchError as e:
+                return self._send(404, f"<p>{html.escape(str(e))}</p>", "text/html; charset=utf-8")
         self._send(404, "Not found", "text/plain")
 
     def do_POST(self):
@@ -3045,8 +3592,13 @@ class Handler(BaseHTTPRequestHandler):
         if not self._host_ok() or self.headers.get("X-Launcher") != "1":
             return self._send(403, "Forbidden", "text/plain")
         length = int(self.headers.get("Content-Length") or 0)
-        if length:
-            self.rfile.read(min(length, 4096))
+        raw = self.rfile.read(min(length, 4096)) if length else b""
+        try:
+            self.body = json.loads(raw) if raw.strip() else {}
+        except ValueError:
+            self.body = {}
+        if not isinstance(self.body, dict):
+            self.body = {}
         try:
             return self._post()
         except LaunchError as e:
@@ -3121,6 +3673,22 @@ class Handler(BaseHTTPRequestHandler):
         if p == "/api/gauges/record/stop":
             GAUGES.stop_recording()
             return self._json(200, GAUGES.state())
+        if p == "/api/vehicle":
+            return self._json(200, HISTORY.set_reg(self.body.get("reg")))
+        m = re.fullmatch(r"/api/history/([0-9-]+)/(edit|delete|pdf|usb)", p)
+        if m:
+            rid, what = m.groups()
+            if what == "edit":
+                return self._json(200, HISTORY.update(rid, self.body))
+            if what == "delete":
+                HISTORY.delete(rid)
+                return self._json(200, {"ok": True})
+            return self._json(200, HISTORY.pdf(rid) if what == "pdf" else HISTORY.to_usb(rid))
+        m = re.fullmatch(r"/api/storage/(history|drives|logs|d2logs)/clear", p)
+        if m:
+            return self._json(200, HISTORY.clear(m.group(1)))
+        if p == "/api/storage/drives/usb":
+            return self._json(200, HISTORY.drives_to_usb())
         if p == "/api/poweroff":
             GAUGES.stop_recording("The Pi was powered off.")
             MGR.stop()
@@ -3349,6 +3917,61 @@ PAGE_TEMPLATE = r"""<!doctype html>
   .up-commits code, .up-ver code { font-size:13px; }
   .fc-body pre { max-height:150px; margin-top:6px; font-size:12px; }
 
+  /* ---- history, storage and the keypad ---- */
+  .head-btns { display:flex; gap:8px; }
+  .hist { flex:1; min-height:0; display:grid; grid-template-columns:290px 1fr; gap:12px; }
+  .hist-side { display:flex; flex-direction:column; gap:8px; min-height:0; }
+  .hist-reg { display:flex; align-items:center; gap:10px; padding:6px 8px 6px 12px; border-radius:12px; background:var(--alloy); }
+  .hist-reg small { display:block; font-size:13px; font-weight:700; color:var(--muted); }
+  .hist-reg .btn { margin-left:auto; min-height:42px; padding:0 12px; }
+  .plate { display:inline-block; padding:1px 8px; border:2px solid var(--bronze); border-radius:6px; background:#f7d117;
+           font-size:18px; font-weight:800; letter-spacing:.04em; }
+  .plate.none { background:var(--paper); color:var(--muted); font-size:15px; font-weight:600; letter-spacing:0; }
+  .hist-list { flex:1; min-height:0; overflow-y:auto; margin:0; padding:0; list-style:none; display:flex; flex-direction:column; gap:6px; }
+  .hist-item { width:100%; display:grid; grid-template-columns:10px 1fr; gap:10px; padding:7px 10px; text-align:left;
+               border:2px solid var(--rivet); border-radius:10px; background:var(--paper); }
+  .hist-item[aria-current="true"] { border-color:var(--bronze); background:var(--alloy); }
+  .hist-item .dot { border-radius:4px; background:var(--rivet); }
+  .hist-item .dot.fail { background:var(--stop); }  .hist-item .dot.check { background:var(--amber); }
+  .hist-item .dot.pass { background:var(--go); }
+  .hist-item b { display:block; font-size:15px; }
+  .hist-item span span { display:block; font-size:13.5px; color:var(--muted); }
+  .hist-item .warn { color:var(--amber-ink); }
+  .hist-view { display:flex; flex-direction:column; gap:8px; min-height:0; padding:8px; }
+  .hist-frame { position:relative; flex:1; min-height:0; border-radius:8px; overflow:hidden; background:#fff; }
+  .hist-frame .note { padding:20px; text-align:center; }
+  .hist-acts { display:flex; gap:8px; }
+  .hist-acts .btn { flex:1; min-height:46px; padding:0 8px; }
+  .hist-msg { min-height:21px; margin:0; font-size:14px; }
+  .st-list { display:flex; flex-direction:column; gap:8px; }
+  .st-row { display:grid; grid-template-columns:1fr 100px auto; align-items:center; gap:14px; padding:8px 12px 8px 16px;
+            border:2px solid var(--rivet); border-radius:12px; }
+  .st-row h2 { margin:0; font-size:18px; font-weight:800; }
+  .st-row p { margin:2px 0 0; font-size:14px; color:var(--muted); }
+  .st-row .size { font-size:18px; font-weight:800; text-align:right; font-variant-numeric:tabular-nums; }
+  .st-row .acts { display:flex; gap:8px; }
+  .st-row .btn { min-height:46px; padding:0 14px; }
+  #st-disk, #st-msg { text-align:center; }
+  .keypad { position:fixed; inset:0; z-index:50; display:grid; place-items:center; background:rgba(31, 44, 36, .55); }
+  .kp-box { width:min(760px, 96vw); display:flex; flex-direction:column; gap:10px; padding:14px;
+            border:3px solid var(--bronze); border-radius:14px; background:var(--paper); }
+  .kp-head { display:flex; align-items:center; gap:14px; }
+  .kp-head b { font-size:18px; }
+  .kp-value { flex:1; min-height:52px; display:flex; align-items:center; padding:0 14px; border:2px solid var(--bronze);
+              border-radius:8px; font-size:28px; font-weight:800; letter-spacing:.05em; }
+  .kp-value.reg { background:#f7d117; }
+  #kp-note { margin:-4px 0 0; font-size:14px; }
+  #kp-note:empty { display:none; }
+  .kp-keys { display:grid; grid-template-columns:repeat(10, 1fr); gap:6px; }
+  .kp-keys.num { grid-template-columns:repeat(3, 1fr); width:340px; align-self:center; }
+  .kp-keys button { min-height:54px; border:2px solid var(--rivet); border-radius:8px; background:var(--alloy); font-size:20px; font-weight:700; }
+  .kp-keys button:active { background:var(--alloy-press); }
+  .kp-keys .wide { grid-column:span 3; font-size:16px; }
+  .kp-keys.num .wide { grid-column:span 2; font-size:20px; }
+  .kp-keys .del { font-size:15px; }
+  .kp-foot { display:flex; justify-content:flex-end; gap:10px; }
+  .kp-foot .btn { min-width:120px; }
+
   /* ---- home: start here, engine ECU, ABS ---- */
   .home3 { flex:1; min-height:0; display:grid; grid-template-columns:1fr 1fr 1fr; gap:16px; }
   .col { display:flex; flex-direction:column; gap:9px; min-height:0; }
@@ -3543,6 +4166,10 @@ PAGE_TEMPLATE = r"""<!doctype html>
           <span class="lamp" id="lamp-faults">Not read</span>
           <span><b>Fault codes</b><span class="desc">Engine ECU and ABS: read them, and clear them if you choose.</span></span>
         </button>
+        <button type="button" class="item" id="open-history">
+          <span class="lamp" id="lamp-history">None yet</span>
+          <span><b>History</b><span class="desc">Every read and clear, saved with the reg. PDF or USB stick.</span></span>
+        </button>
       </div>
       <div class="col">
         <h2>Engine ECU</h2>
@@ -3601,7 +4228,10 @@ PAGE_TEMPLATE = r"""<!doctype html>
     <div class="panel-head">
       <button type="button" class="btn back">Back</button>
       <h1>Quick check</h1>
-      <button type="button" class="btn primary" id="qc-run">Run it</button>
+      <div class="head-btns">
+        <button type="button" class="btn" id="qc-report" hidden>Report</button>
+        <button type="button" class="btn primary" id="qc-run">Run it</button>
+      </div>
     </div>
     <ul class="pre"><li>Ignition on</li><li>Engine off or idling</li><li>Read-only, about two minutes</li></ul>
     <div class="qc" id="qc-list"></div>
@@ -3813,7 +4443,10 @@ PAGE_TEMPLATE = r"""<!doctype html>
     <div class="panel-head">
       <button type="button" class="btn back">Back</button>
       <h1>Fault codes</h1>
-      <button type="button" class="btn primary" id="fc-both">Read both</button>
+      <div class="head-btns">
+        <button type="button" class="btn" id="fc-report" hidden>Report</button>
+        <button type="button" class="btn primary" id="fc-both">Read both</button>
+      </div>
     </div>
     <ul class="pre"><li>Ignition on</li><li>Cable in</li><li>Engine about 30 s, ABS up to two minutes</li></ul>
     <div class="fc-grid">
@@ -3828,6 +4461,42 @@ PAGE_TEMPLATE = r"""<!doctype html>
         <div class="fc-actions" id="fc-abs-actions"></div>
       </div>
     </div>
+  </section>
+
+  <section id="history" class="panel work" hidden>
+    <div class="panel-head">
+      <button type="button" class="btn back">Back</button>
+      <h1>History</h1>
+      <button type="button" class="btn" id="open-storage">Storage</button>
+    </div>
+    <div class="hist">
+      <div class="hist-side">
+        <div class="hist-reg">
+          <div><small>Your reg</small><span class="plate none" id="hist-plate">None</span></div>
+          <button type="button" class="btn" id="hist-reg-btn">Change</button>
+        </div>
+        <ul class="hist-list" id="hist-list"></ul>
+      </div>
+      <div class="card hist-view">
+        <div class="hist-frame">
+          <iframe id="hist-frame" title="Fault report" hidden></iframe>
+          <p class="note" id="hist-empty">Every engine and ABS read and clear is saved here by itself. Reads within 15 minutes of each other go in one report.</p>
+        </div>
+        <div class="hist-acts" id="hist-acts"></div>
+        <p class="note hist-msg" id="hist-msg" role="status"></p>
+      </div>
+    </div>
+  </section>
+
+  <section id="storage" class="panel work" hidden>
+    <div class="panel-head">
+      <button type="button" class="btn back">Back</button>
+      <h1>Storage</h1>
+      <span></span>
+    </div>
+    <p class="note" id="st-disk"></p>
+    <div class="st-list" id="st-list"></div>
+    <p class="note" id="st-msg" role="status"></p>
   </section>
 
   <section id="updates" class="panel work" hidden>
@@ -3866,6 +4535,19 @@ PAGE_TEMPLATE = r"""<!doctype html>
   </section>
   <iframe id="view" title="Diagnostic tool" hidden></iframe>
 </main>
+
+<div class="keypad" id="keypad" hidden>
+  <div class="kp-box" role="dialog" aria-modal="true" aria-labelledby="kp-title">
+    <div class="kp-head"><b id="kp-title">Reg</b><output class="kp-value" id="kp-value"></output></div>
+    <p class="note" id="kp-note"></p>
+    <div class="kp-keys" id="kp-keys"></div>
+    <div class="kp-foot">
+      <button type="button" class="btn" id="kp-cancel">Cancel</button>
+      <button type="button" class="btn" id="kp-clear">Clear</button>
+      <button type="button" class="btn primary" id="kp-done">Save</button>
+    </div>
+  </div>
+</div>
 <script>
 const $ = (s) => document.querySelector(s);
 const view = $("#view");
@@ -3881,7 +4563,8 @@ const REOPEN = {
   chooser: () => goHome(), quick: () => openQuick(), faults: () => openFaults(), abs: () => openAbs(),
   brake: () => openBrake(), ecu: () => openEcu(), outputs: () => openBench("engine"), bleed: () => openBench("abs"),
   gauges: () => openGauges(), network: () => openNetwork(), updates: () => openUpdates(),
-  abslive: () => openAbsLive(), abstool: () => openAbsJob(absJob),
+  abslive: () => openAbsLive(), abstool: () => openAbsJob(absJob), history: () => openHistory(),
+  storage: () => openStorage(),
 };
 let here = "chooser", backing = null;
 const cameFrom = {};
@@ -3898,7 +4581,7 @@ function show(which) {
     here = which;
   }
   for (const id of ["chooser", "gauges", "network", "brake", "abs", "abstool", "abslive", "ecu", "faults", "quick",
-                    "outputs", "bleed", "updates", "message"]) $("#" + id).hidden = which !== id;
+                    "outputs", "bleed", "updates", "history", "storage", "message"]) $("#" + id).hidden = which !== id;
   // Leaving a bench's screen lets go of its unit (the Pi also does after 20 s unseen).
   if (bench.key && which !== (bench.key === "engine" ? "outputs" : "bleed")) {
     api(`/api/bench/${bench.key}/disconnect`, "POST").catch(() => {});
@@ -3936,8 +4619,10 @@ function setLamp(el, [cls, text], extra = "") {
   el.textContent = text;
 }
 
-async function api(path, method = "GET") {
-  const r = await fetch(path, { method, headers: method === "POST" ? { "X-Launcher": "1" } : {} });
+async function api(path, method = "GET", data) {
+  const headers = method === "POST" ? { "X-Launcher": "1" } : {};
+  if (data !== undefined) headers["Content-Type"] = "application/json";
+  const r = await fetch(path, { method, headers, body: data === undefined ? undefined : JSON.stringify(data) });
   let body = {};
   try { body = await r.json(); } catch (e) {}
   if (!r.ok) {
@@ -4026,6 +4711,9 @@ async function goHome() {
   setLamp($("#lamp-outputs"), benchHomeLamp(ob));
   setLamp($("#lamp-bleed"), benchHomeLamp(bb));
   setLamp($("#lamp-pump"), pumpLamp(tools));
+  const hl = await api("/api/history").catch(() => null);
+  const n = hl ? hl.reports.length : 0;
+  setLamp($("#lamp-history"), ["", n ? `${n} saved` : "None yet"]);
 }
 
 /* ---- status lamps ---- */
@@ -5153,6 +5841,7 @@ async function fcTick() {
   $("#fc-abs-body").innerHTML = absBody(src, abs);
   $("#fc-engine-actions").innerHTML = fcButtons("engine", fcBusy);
   $("#fc-abs-actions").innerHTML = fcButtons("abs", fcBusy);
+  reportButton("#fc-report", fcBusy || fc.chain ? null : latestSaved(eng, chk, tools));
   const both = $("#fc-both");
   both.disabled = fcBusy || fc.chain;
   both.textContent = fcBusy || fc.chain ? "Reading…" : "Read both";
@@ -5240,6 +5929,7 @@ function renderQuick(eng, chk, ecu) {
   const run = $("#qc-run");
   run.disabled = busy;
   run.textContent = busy ? "Reading…" : eng && eng.result ? "Run again" : "Run it";
+  reportButton("#qc-report", busy ? null : latestSaved(eng, chk));
   const er = eng && eng.result, block = er && (er.mode === "clear" ? er.after : er.faults);
   const v = er && er.mode === "read" ? er.vitals : null;
   let engText = "Not read yet.", engFine = "";
@@ -5302,6 +5992,251 @@ async function runQuick() {
 }
 
 /* ---- benches: output tests on the engine ECU, and the ABS bleed ---- */
+/* ---- History: every fault read and clear, saved as reports ---- */
+// The Pi saves them by itself; this screen lists them, shows one, and makes PDFs and USB copies.
+const hist = { id: null, list: [], vehicle: { reg: "" }, ask: false, busy: false };
+function latestSaved(...states) {
+  const ids = states.map((s) => s && s.saved).filter(Boolean).sort();
+  return ids.length ? ids[ids.length - 1] : null;
+}
+function reportButton(sel, id) {
+  const b = $(sel);
+  b.hidden = !id;
+  b.dataset.id = id || "";
+}
+function fmtWhen(t) {
+  const d = new Date(t * 1000);
+  return d.toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short", year: "numeric" }) +
+    ", " + d.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+}
+function unitText(name, u) {
+  if (!u) return "";
+  if (!u.current && !u.stored) return `${name}: no faults`;
+  return `${name}: ` + [u.current && `${u.current} now`, u.stored && `${u.stored} stored`].filter(Boolean).join(", ");
+}
+function histDot(r) {
+  const us = [r.engine, r.abs].filter(Boolean);
+  if (us.some((u) => u.current)) return "fail";
+  if (us.some((u) => u.stored)) return "check";
+  return us.length ? "pass" : "";
+}
+function histItem(r) {
+  const who = [r.reg, r.mileage !== null && r.mileage !== undefined && `${r.mileage.toLocaleString("en-GB")} miles`]
+    .filter(Boolean).join(", ") || "No reg";
+  const what = [unitText("Engine", r.engine), unitText("ABS", r.abs)].filter(Boolean).join(". ") +
+    (r.jobs.some((k) => k.endsWith("_clear")) ? ". Cleared" : "");
+  return `<li><button type="button" class="hist-item" data-hist="${esc(r.id)}" aria-current="${r.id === hist.id}">` +
+    `<span class="dot ${histDot(r)}"></span><span><b>${esc(fmtWhen(r.started))}</b><span>${esc(who)}</span>` +
+    `<span>${esc(what)}</span>${r.clock_ok ? "" : '<span class="warn">Time not confirmed</span>'}</span></button></li>`;
+}
+const currentReport = () => hist.list.find((r) => r.id === hist.id) || null;
+function renderHistory() {
+  if (!currentReport()) hist.id = hist.list.length ? hist.list[0].id : null;
+  const reg = hist.vehicle.reg, plate = $("#hist-plate");
+  plate.className = "plate" + (reg ? "" : " none");
+  plate.textContent = reg || "None";
+  $("#hist-list").innerHTML = hist.list.length ? hist.list.map(histItem).join("")
+    : '<li class="note">Nothing saved yet.</li>';
+  renderReport();
+}
+function renderReport() {
+  const r = currentReport(), frame = $("#hist-frame");
+  const src = r ? `/api/history/${r.id}/report?v=${encodeURIComponent([r.updated, r.reg, r.mileage].join("-"))}` : "";
+  if (frame.dataset.src !== src) {
+    frame.dataset.src = src;
+    if (src) frame.src = src; else frame.removeAttribute("src");
+  }
+  frame.hidden = !r;
+  $("#hist-empty").hidden = !!r;
+  const off = hist.busy ? " disabled" : "";
+  $("#hist-acts").innerHTML = !r ? "" : hist.ask
+    ? '<button type="button" class="btn danger solid" data-ha="delete">Yes, delete this report</button>' +
+      '<button type="button" class="btn" data-ha="cancel">Cancel</button>'
+    : `<button type="button" class="btn" data-ha="reg"${off}>Reg</button>` +
+      `<button type="button" class="btn" data-ha="mileage"${off}>Mileage</button>` +
+      `<button type="button" class="btn" data-ha="pdf"${off}>Save PDF</button>` +
+      `<button type="button" class="btn" data-ha="usb"${off}>Copy to USB</button>` +
+      `<button type="button" class="btn danger" data-ha="ask"${off}>Delete</button>`;
+}
+async function loadHistory() {
+  try {
+    const d = await api("/api/history");
+    hist.list = d.reports; hist.vehicle = d.vehicle;
+  } catch (e) { $("#hist-msg").textContent = e.message; }
+  renderHistory();
+}
+async function openHistory(id) {
+  stopPolling();
+  if (typeof id === "string" && id) hist.id = id;
+  hist.ask = false;
+  $("#hist-msg").textContent = "";
+  show("history");
+  await loadHistory();
+}
+async function histCall(path, working, body) {
+  const msg = $("#hist-msg");
+  hist.busy = true; msg.textContent = working; renderReport();
+  try { return await api(path, "POST", body); }
+  catch (e) { msg.textContent = e.message; return null; }
+  finally { hist.busy = false; renderReport(); }
+}
+$("#hist-list").addEventListener("click", (ev) => {
+  const b = ev.target.closest("[data-hist]");
+  if (!b || hist.busy) return;
+  hist.id = b.dataset.hist; hist.ask = false;
+  $("#hist-msg").textContent = "";
+  renderHistory();
+});
+$("#hist-acts").addEventListener("click", async (ev) => {
+  const b = ev.target.closest("[data-ha]"), r = currentReport();
+  if (!b || b.disabled || !r) return;
+  const act = b.dataset.ha, msg = $("#hist-msg");
+  if (act === "ask" || act === "cancel") { hist.ask = act === "ask"; return renderReport(); }
+  if (act === "delete") {
+    hist.ask = false;
+    if (await histCall(`/api/history/${r.id}/delete`, "Deleting…")) { msg.textContent = "Deleted."; hist.id = null; }
+    return loadHistory();
+  }
+  if (act === "reg" || act === "mileage") {
+    const v = await keypad(act === "reg"
+      ? { title: "Reg on this report", value: r.reg || "", mode: "reg" }
+      : { title: "Mileage", value: r.mileage === null || r.mileage === undefined ? "" : String(r.mileage), mode: "num",
+          note: "In miles, from the odometer." });
+    if (v === null) return;
+    if (await histCall(`/api/history/${r.id}/edit`, "Saving…", { [act]: v })) msg.textContent = "";
+    return loadHistory();
+  }
+  const res = await histCall(`/api/history/${r.id}/${act}`, act === "pdf" ? "Making the PDF…"
+    : "Making the PDF and copying it to the USB stick…");
+  if (res) { msg.textContent = res.message; loadHistory(); }
+});
+$("#hist-reg-btn").addEventListener("click", async () => {
+  const v = await keypad({ title: "Your reg", value: hist.vehicle.reg || "", mode: "reg",
+                           note: "Goes on every new report, and on any saved report that has no reg yet." });
+  if (v === null) return;
+  try { await api("/api/vehicle", "POST", { reg: v }); $("#hist-msg").textContent = ""; }
+  catch (e) { $("#hist-msg").textContent = e.message; }
+  loadHistory();
+});
+$("#open-history").addEventListener("click", () => openHistory());
+$("#qc-report").addEventListener("click", (ev) => openHistory(ev.currentTarget.dataset.id));
+$("#fc-report").addEventListener("click", (ev) => openHistory(ev.currentTarget.dataset.id));
+
+/* ---- Storage: what the logs take up, and clearing them ---- */
+const store = { ask: null, busy: false, data: null };
+const STORE_ROWS = [
+  ["history", "Fault history", (g) => `${g.count} report${g.count === 1 ? "" : "s"}, with any PDFs made of them.`, "Delete all"],
+  ["drives", "Recorded drives", (g) => `${g.count} drive${g.count === 1 ? "" : "s"} recorded from Live data.`, "Delete all"],
+  ["logs", "Tool logs", () => "What openhood and the Dashboard printed. One over 5 MB starts afresh by itself.", "Clear"],
+  ["d2logs", "Dashboard raw logs", () => "Every message the Dashboard sent and got, kept by discovery2-diag.", "Clear"],
+];
+function size(n) {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 ** 2) return `${Math.round(n / 1024)} KB`;
+  if (n < 1024 ** 3) return `${(n / 1024 ** 2).toFixed(1)} MB`;
+  return `${(n / 1024 ** 3).toFixed(1)} GB`;
+}
+function renderStorage() {
+  const s = store.data;
+  if (!s) return;
+  $("#st-disk").textContent = s.disk ? `${size(s.disk.free)} free of ${size(s.disk.total)} on the SD card.` : "";
+  const off = store.busy ? " disabled" : "";
+  $("#st-list").innerHTML = STORE_ROWS.map(([key, title, desc, verb]) => {
+    const g = s[key];
+    let fine = desc(g);
+    if (key === "drives" && s.recording) fine += " The one being recorded now is kept.";
+    if (key === "d2logs" && s.d2_running) fine += " Stop the Dashboard before clearing these.";
+    const acts = store.ask === key
+      ? `<button type="button" class="btn danger solid" data-st="${key}-clear">Yes, ${verb.toLowerCase()}</button>` +
+        '<button type="button" class="btn" data-st="x-cancel">Cancel</button>'
+      : (key === "drives" ? `<button type="button" class="btn" data-st="drives-usb"${g.count ? off : " disabled"}>Copy to USB</button>` : "") +
+        `<button type="button" class="btn danger" data-st="${key}-ask"${!g.bytes || (key === "d2logs" && s.d2_running) ? " disabled" : off}>${verb}</button>`;
+    return `<div class="st-row"><div><h2>${title}</h2><p>${esc(fine)}</p></div><span class="size">${size(g.bytes)}</span>` +
+      `<div class="acts">${acts}</div></div>`;
+  }).join("");
+}
+async function loadStorage() {
+  try { store.data = await api("/api/storage"); } catch (e) { $("#st-msg").textContent = e.message; }
+  renderStorage();
+}
+async function openStorage() {
+  stopPolling();
+  store.ask = null;
+  $("#st-msg").textContent = "";
+  show("storage");
+  await loadStorage();
+}
+$("#open-storage").addEventListener("click", openStorage);
+$("#st-list").addEventListener("click", async (ev) => {
+  const b = ev.target.closest("[data-st]");
+  if (!b || b.disabled) return;
+  const [key, act] = b.dataset.st.split("-"), msg = $("#st-msg");
+  if (act === "ask" || act === "cancel") { store.ask = act === "ask" ? key : null; return renderStorage(); }
+  store.ask = null; store.busy = true;
+  msg.textContent = act === "usb" ? "Copying the drives to the USB stick…" : "Deleting…";
+  renderStorage();
+  try {
+    if (act === "usb") msg.textContent = (await api("/api/storage/drives/usb", "POST")).message;
+    else { store.data = await api(`/api/storage/${key}/clear`, "POST"); msg.textContent = key.endsWith("logs") ? "Cleared." : "Deleted."; }
+  } catch (e) { msg.textContent = e.message; }
+  store.busy = false;
+  await loadStorage();
+});
+
+/* ---- On-screen keypad, for the reg and the mileage ---- */
+let kp = null;
+const KP_REG = [..."1234567890QWERTYUIOPASDFGHJKL", "del", ..."ZXCVBNM", "space"];
+const KP_NUM = [..."1234567890", "del"];
+function keypad({ title, value, mode, note }) {
+  return new Promise((resolve) => {
+    kp = { value: value || "", mode, max: mode === "reg" ? 10 : 7, resolve };
+    $("#kp-title").textContent = title;
+    $("#kp-note").textContent = note || "";
+    const box = $("#kp-keys");
+    box.className = "kp-keys" + (mode === "num" ? " num" : "");
+    box.innerHTML = (mode === "reg" ? KP_REG : KP_NUM).map((k) => {
+      const cls = k === "space" || (mode === "num" && k === "0") ? "wide" : k === "del" ? "del" : "";
+      return `<button type="button" data-k="${k}"${cls ? ` class="${cls}"` : ""}>${k === "del" ? "Delete" : k === "space" ? "Space" : k}</button>`;
+    }).join("");
+    kpShow();
+    $("#keypad").hidden = false;
+  });
+}
+function kpShow() {
+  const v = $("#kp-value");
+  v.textContent = kp.value || " ";
+  v.className = "kp-value" + (kp.mode === "reg" ? " reg" : "");
+}
+function kpKey(k) {
+  if (!kp) return;
+  if (k === "del") kp.value = kp.value.slice(0, -1);
+  else if (k === "space") { if (kp.value && !kp.value.endsWith(" ") && kp.value.length < kp.max) kp.value += " "; }
+  else if (kp.value.length < kp.max) kp.value += k;
+  kpShow();
+}
+function kpClose(result) {
+  if (!kp) return;
+  const done = kp.resolve;
+  kp = null;
+  $("#keypad").hidden = true;
+  done(result);
+}
+$("#kp-keys").addEventListener("click", (ev) => { const b = ev.target.closest("[data-k]"); if (b) kpKey(b.dataset.k); });
+$("#kp-cancel").addEventListener("click", () => kpClose(null));
+$("#kp-clear").addEventListener("click", () => { if (kp) { kp.value = ""; kpShow(); } });
+$("#kp-done").addEventListener("click", () => kpClose(kp ? kp.value.trim() : null));
+document.addEventListener("keydown", (ev) => {   // a USB keyboard works too
+  if (!kp) return;
+  const k = ev.key.length === 1 ? ev.key.toUpperCase() : ev.key;
+  if (k === "Escape") kpClose(null);
+  else if (k === "Enter") kpClose(kp.value.trim());
+  else if (k === "Backspace") kpKey("del");
+  else if (k === " " && kp.mode === "reg") kpKey("space");
+  else if (/^[0-9]$/.test(k) || (kp.mode === "reg" && /^[A-Z]$/.test(k))) kpKey(k);
+  else return;
+  ev.preventDefault();
+});
+
 const OUTPUT_TESTS = [
   { cmd: "fuel_pump", name: "Fuel pump", look: "Listen at the fuel tank: the pump should run for a few seconds, and the battery dips a little. Silence points to the fuel pump relay, its fuse, the wiring or the pump." },
   { cmd: "glow_plugs", name: "Glow plugs", look: "The battery should dip while the glow plugs draw current. Little or no dip points to the glow plug relay, its fuse, or the plugs themselves." },

@@ -1,0 +1,8 @@
+#!/bin/sh
+S="${TD5_TEST_STATE:-$(dirname "$0")/../../state}"
+echo "$*" >> "$S/udisksctl.log"
+case "$1" in
+  mount) [ -d "$S/usbstick" ] || { echo "Error looking up object for device $3" >&2; exit 1; }
+         touch "$S/usbstick.mounted"; echo "Mounted $3 at $S/usbstick" ;;
+  unmount) rm -f "$S/usbstick.mounted"; echo "Unmounted $3." ;;
+esac
