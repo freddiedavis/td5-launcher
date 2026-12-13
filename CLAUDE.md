@@ -37,6 +37,11 @@ networking): explain car and protocol specifics, not shell basics.
   rule 4). Our helpers import its library (`KLine`, `KWP2000`, `Td5`, `Slabs`).
 - **openhood** (tuffjocke, Node, `~/.local/bin/openhood`). `watch` streams engine data over SSE on
   127.0.0.1:4848/events; `request` does one read-only request. Its own allowlist only permits reads.
+  `GaugeFeed` also decodes some of openhood's raw `traffic` lines itself, for values openhood
+  doesn't name: `61 1B` (pedal tracks), `61 1C` (manifold pressure, word 0 / 100 kPa, and the air
+  mass sensor voltage, word 6 / 1000 V) and `61 1D` (wastegate control, byte 17 as a percentage of
+  255). New values go at the end of `RECORD_KEYS`, so older CSVs keep their columns, and each needs
+  a `PLAUSIBLE` range.
 
 ## Safety rules
 
@@ -126,6 +131,12 @@ either ECU.**
 - **Brake switch test:** passed (`61 1E 03 C2` released, `03 42` pressed).
 - **Battery:** the engine ECU read 12.8 V just after a cold start, then 13.4 to 13.7 V. The ABS unit's
   `21 44` byte 12 / 16 gave 12.9 V.
+- **`21 1C` and `21 1D` at idle** (200 and 198 answers in the Dashboard's raw logs):
+  - `61 1C` word 0 is manifold pressure, 97.9 to 99.4 kPa at idle. Word 6 follows the air mass:
+    about 1.75 to 2.0 V at idle, 0.06 V with the key on.
+  - In `61 1D`, the word at offset 14 equals the injected fuel (offset 6) in 197 of 198 answers. So
+    byte 15 isn't EGR, as discovery2-diag's map guesses, and the launcher doesn't show EGR.
+  - `61 1D` byte 17 fell from 41 to 20 as the engine warmed, which fits the wastegate control.
 
 ## Not yet confirmed on the truck
 
@@ -140,6 +151,8 @@ either ECU.**
   - `21 43` wheel speeds: `7C 00` means still.
   - Wheel order assumed FR, FL, RR, RL, from Discovery 2 notes.
 - Which bit of `21 42`/`21 48` is the shuttle valve switch.
+- That `61 1D` byte 17 is the wastegate control and `61 1C` word 6 is the air mass sensor voltage.
+  The page marks both as unconfirmed. Only idle data exists so far.
 
 ## Conventions
 
@@ -245,5 +258,7 @@ The Pi has no time source on its hotspot, so log timestamps can be days out.
    a C library) would go around them, the Dashboard's included. Rerun the guard tests after an
    update.
 3. **Record** should refuse, or say so, when openhood isn't connected. Today that gives an empty CSV.
-4. **Maybe:** shut down when the ignition goes off (CarPiHAT PRO 5 or Witty Pi 5), once the owner
+4. **Record a drive with boost** and check the wastegate control and the air mass sensor voltage
+   against boost and air mass. Then drop "unconfirmed" from the page, or the values if they're wrong.
+5. **Maybe:** shut down when the ignition goes off (CarPiHAT PRO 5 or Witty Pi 5), once the owner
    picks the hardware.

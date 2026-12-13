@@ -42,6 +42,23 @@ def pedal_frame(t):
     frame = [0x80 | len(data), 0xF1, 0x13] + data
     frame.append(sum(frame) & 255)
     return " ".join("%02X" % x for x in frame)
+def frame(data):
+    f = [0x80 | len(data), 0xF1, 0x13] + data
+    f.append(sum(f) & 255)
+    return " ".join("%02X" % x for x in f)
+def word(w):
+    w = int(round(w))
+    return [w >> 8 & 255, w & 255]
+def manifold_frame(v):
+    # 61 1C: manifold pressure (0.01 kPa), a raw word, air mass (0.1 kg/h), MAF sensor (mV)
+    kpa = v["ambientKpa"] + v["boost"] * 100
+    return frame([0x61, 0x1C] + word(kpa * 100) + word(kpa * 100) + word(v["maf"] * 10) + word(1000 + v["maf"] * 4))
+def fuelling_frame(v):
+    # 61 1D, 18 data bytes laid out like Fred's truck's: injected fuel at 6 and again at 14,
+    # the wastegate control at 17
+    fuel = word(v["fuel"] * 100)
+    return frame([0x61, 0x1D, 0xFE, 0x0C, 0x11, 0x4E, 0x18, 0x53] + fuel + [0x06, 0x5F, 0x0C, 0x94, 0x0B, 0x45] +
+                 fuel + [0x00, int(20 + 150 * v["boost"] / 1.35)])
 class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         if self.headers.get("Host") not in ("127.0.0.1:4848", "localhost:4848"):
@@ -69,6 +86,8 @@ class H(http.server.BaseHTTPRequestHandler):
                 send({"type": "values", "values": v})
                 send({"type": "traffic", "line": "%.3f -> 82 13 F1 21 1B C2" % t})
                 send({"type": "traffic", "line": "%.3f <- %s" % (t, pedal_frame(t))})
+                send({"type": "traffic", "line": "%.3f <- %s" % (t, manifold_frame(v))})
+                send({"type": "traffic", "line": "%.3f <- %s" % (t, fuelling_frame(v))})
                 time.sleep(0.3)
             return
         b=b"<html><body style='font:30px sans-serif'>FAKE OPENHOOD WATCH</body></html>"
