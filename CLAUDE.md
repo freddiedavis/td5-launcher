@@ -42,19 +42,30 @@ networking): explain car and protocol specifics, not shell basics.
 The owner's rule: nothing may brick or change the engine ECU. **Ask before adding any new write to
 either ECU.**
 
-1. **Engine ECU: reads, plus one write.** Allowed reads: 81, 82, 3E, 1A, 21, 20, `10 A0`,
-   `27 01`/`27 02` (the session and unlock any Td5 read needs). The one write is the fault clear,
-   `31 DD` followed by 18 `00` bytes, asked for by the owner on 12 Dec 2026. It's only allowed in
-   the Fault codes screen's clear mode, behind a confirm. It's the same clear the Dashboard sent on
-   the truck, and the ECU answered `71 DD`. Never: any other routine (including the immobiliser
-   `31 C0`/`33 C0` and the injector pulse `31 C2`), output tests, memory reads or writes, coding,
-   programming sessions, flashing.
-2. **ABS: two writes only,** each asked for by the owner on 12 Dec 2026 and behind a confirm screen:
-   - Clear codes, `14 FF FF`.
-   - Pump run, `31 25 08 FA`, and only if 21 43 shows all four wheels still.
+1. **Engine ECU: reads, plus the writes the owner asked for.** Allowed reads: 81, 82, 3E, 1A, 21,
+   20, `10 A0`, `27 01`/`27 02` (the session and unlock any Td5 read needs). The writes, all asked
+   for by the owner on 12 Dec 2026:
+   - The fault clear, `31 DD` followed by 18 `00` bytes, only in the Fault codes screen's clear
+     mode, behind a confirm. It's the same clear the Dashboard sent on the truck, and the ECU
+     answered `71 DD`.
+   - Output tests, only in the Output tests bench, and only when `21 09` reads 0 rpm right before:
+     fuel pump `30 A1 FF`, warning lamp `30 A2 FF`, glow plugs `30 B3 FF`, rev counter `30 B7 FF`,
+     temp gauge `30 BA FF`, and the injector click `31 C2 01` to `31 C2 05`.
+
+   Never: the immobiliser routines `31 C0`/`33 C0` (the owner ruled out even the status read), the
+   A/C, EGR and wastegate outputs, any other routine, memory reads or writes, coding, programming
+   sessions, flashing.
+2. **ABS: reads, plus the writes the owner asked for,** all on 12 Dec 2026:
+   - Clear codes, `14 FF FF`, behind a confirm.
+   - Pump run, `31 25 08 FA`, behind a confirm, and only if 21 43 shows all four wheels still.
+   - In the Bleed bench, and only with all four wheels still: power bleed start
+     `31 22 04 00 49 C4` + 8 x `00`, power bleed stop `31 22 04 00 40 00` + 8 x `00`, and the four
+     modulator bleed steps `31 22 11`..`14 00 C0 7D 00 BB` + 6 x `00`, 2.3 s apart. The stop
+     always follows a start, after 10 s at most, on Stop, on disconnect and on SIGTERM.
 
    Never send `31 25 02 FA`: the sources disagree on whether it turns the pump off or sounds the
-   SLS buzzer. No bleeds, valve tests or lamp tests. The ABS check and the live view are read-only.
+   SLS buzzer. No wheel valve tests (`31 22 10`..`13` with a valve mask), SLS routines or lamp
+   tests. The ABS check and the live view are read-only.
 3. **Every helper that talks to the cable** runs as a subprocess and starts with `PORT_GUARD`. Each
    write is allowed byte for byte and only in its own mode, and it's checked twice:
    - On the KWP message (`KLine.request`/`converse`).
@@ -65,7 +76,9 @@ either ECU.**
    Keep the guards when changing helpers. Test that blocked frames never reach the port:
    `FAKE_SERIAL_LOG` records every frame written.
 4. **One job on the cable at a time** (`claim_cable`/`free_cable`). openhood and the Dashboard can't
-   start while a job holds it.
+   start while a job holds it. A bench (Output tests, Bleed) holds the cable while it's connected:
+   it lets go when you leave its screen, after 20 s unseen or 5 minutes without a test, and another
+   job can take the cable from it only when no test is running.
 5. **Quiet line before connecting:**
    - The Td5 keeps a session open until the line has been quiet for a few seconds, and every refused
      connect starts the wait again. So the launcher waits 8 s before openhood connects, and restarts
@@ -102,6 +115,9 @@ either ECU.**
 
 - Whether the Defender's Wabco unit accepts `14 FF FF` and `31 25 08 FA` (both proven on a Discovery 2
   only), and whether `FA` makes it a timed run.
+- The engine output tests, the injector click and both bleeds: the bytes are discovery2-diag's
+  captures from the factory tool on a Discovery 2 Td5 and its Wabco unit. How long each output
+  runs, and whether `49 C4` in the power bleed is a 2.5 s run time (`0x9C4` = 2500), aren't known.
 - Scales and order:
   - `21 50` at ×0.019 V.
   - `21 44` byte 12 at ×1/16 for the battery.
@@ -129,10 +145,12 @@ either ECU.**
   - `serial.log`: every frame written to the "cable".
   - `engine-cleared`: made by an engine fault clear, so the next read gives the truck's codes from
     after its clear. Delete it to bring the old codes back.
+  - `rpm`: the engine speed the fake engine ECU reports (default 0). Set it above 0 to see the
+    output tests refuse.
 - **After editing `src/page.html`:** run `python3 tools/splice.py`.
 - **Tests:** `pip install -r requirements-dev.txt`, run `tools/run-dev.sh` once (it clones
   discovery2-diag into `test/devhome`; or set `TD5_D2_DIR`), stop it, then `python3 -m pytest`.
-  About 2.5 minutes, half of it the screens.
+  About 5 minutes.
   - `tests/test_guards.py`: every helper is started through the launcher against a fake port that
     records each write (`serial-td5` for the engine helpers, `serial-wabco` for the ABS ones). Once it
     has connected, `tests/harness/sitecustomize.py` plays a discovery2-diag gone bad and tries every
@@ -140,6 +158,9 @@ either ECU.**
     `tests/kline_spec.py`, written from the safety rules above, not from `launcher.py`.
   - There are no expected failures: every route has to be blocked before the port. If a test
     fails, a guard has a gap.
+  - The benches are tested the same way, plus: every output test and click sent exactly once, none
+    with the engine running, the bleeds only with the wheels still, and the power bleed stop sent
+    after Stop and after the helper is killed mid-bleed.
   - `test_decoders.py`, `test_cable_lock.py` (with openhood refusal recovery) and
     `test_web_and_file.py` (Host and `X-Launcher` checks, stdlib only, page in sync with `src/`).
   - `test_screens.py`: Playwright at 1000x600 over every screen, Fault codes included, with
@@ -166,9 +187,9 @@ The Pi has no time source on its hotspot, so log timestamps can be days out.
 
 ## Open work
 
-1. **Confirm on the truck:** the pump run and the clear on the Defender's Wabco unit, the wheel order
-   (spin a known wheel in Live view), the shuttle switch bit (press the brake pedal in Live view), and
-   the scales.
+1. **Confirm on the truck:** the pump run, the clear and both bleeds on the Defender's Wabco unit,
+   the engine output tests and injector clicks, the wheel order (spin a known wheel in Live view),
+   the shuttle switch bit (press the brake pedal in Live view), and the scales.
 2. **Pin versions:** use known-good versions of discovery2-diag and openhood. "Update tools" pulls the
    latest, and the helpers use discovery2-diag's internals.
 3. **The Dashboard has no guard.** One tap from Home, it can clear engine faults (`31 DD`, sent three
