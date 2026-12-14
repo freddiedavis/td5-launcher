@@ -12,6 +12,8 @@ import pytest
 def feed(launcher, monkeypatch, tmp_path):
     """A fresh GaugeFeed writing into tmp_path, with openhood 'running' and no listener thread."""
     monkeypatch.setattr(launcher, "LOG_DIR", tmp_path)
+    monkeypatch.setattr(launcher, "VEHICLE_FILE", tmp_path / "vehicle" / "vehicle.json")
+    monkeypatch.setattr(launcher, "HISTORY_DIR", tmp_path / "history")
     monkeypatch.setattr(launcher, "clock_synced", lambda: True)
     monkeypatch.setattr(launcher.ECU, "saved", {"info": {"family": "MSB", "config_tune": "sttlp005",
                                                          "fuel_tune": "sthle016"}})
@@ -79,8 +81,15 @@ def test_diagnostic_file_says_what_it_is(launcher, feed, tmp_path):
     assert "isn't needed for everyday use" in text and "Nothing extra was sent" in text
     assert f"The gauge values for the same drive are in {rec['file']}." in text
     assert "Engine ECU: MSB ECU, map sttlp005, fuel tune sthle016." in text
-    assert "clock wasn't set" not in text
+    assert "clock wasn't set" not in text and "Vehicle:" not in text
     assert "\u2014" not in text
+
+
+def test_diagnostic_file_names_the_model_but_not_the_reg(launcher, feed, tmp_path):
+    launcher.HISTORY.set_vehicle({"model": "discovery2", "reg": "AB12 CDE"})
+    feed.start_recording(diagnostic=True)
+    text = (tmp_path / feed.state()["recording"]["diagnostic"]).read_text()
+    assert "# Vehicle: Land Rover Discovery 2 Td5.\n" in text and "AB12" not in text
 
 
 def test_diagnostic_file_warns_about_an_unset_clock(launcher, feed, tmp_path, monkeypatch):

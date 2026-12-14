@@ -6,6 +6,7 @@ Starts launcher.py with the fakes, like tools/run-dev.sh but in a temporary home
 test/screens/. Needs Playwright for Python: pip install playwright && playwright install chromium.
 TD5_CHROMIUM can point at a Chromium binary to use instead of Playwright's own.
 """
+import json
 import os
 import shutil
 import socket
@@ -56,7 +57,7 @@ def dev_launcher(tmp_path_factory, d2_copy):
     (home / ".local/bin/openhood").symlink_to(FAKES / "bin" / "openhood")
     shutil.copytree(d2_copy("serial-wabco"), home / "discovery2-diag")
     os.remove(home / "discovery2-diag" / "src" / "sitecustomize.py")      # no attacks here
-    shutil.copy(ROOT / "reference" / "truck-2026-12-12" / "ecu-info.json", home / "td5-launcher")
+    shutil.copy(ROOT / "reference" / "defender-1999" / "ecu-info.json", home / "td5-launcher")
     # The Update screen: a stand-in for GitHub with newer launchers than the one installed.
     gh = FakeGitHub(tmp_path_factory.mktemp("github"), home / "td5-launcher")
     base = (ROOT / "launcher.py").read_bytes()
@@ -182,6 +183,23 @@ def gauges_diag_saved(page):
     recording(page)
     page.click("#g-rec")
     page.wait_for_selector("#msg-title")
+
+
+def vehicle_unset(page): go_home(page); page.click("#open-vehicle"); page.wait_for_timeout(500)
+
+
+def vehicle_set(page):
+    vehicle_unset(page)
+    assert page.text_content("#veh-name") == "Not set yet"
+    page.click("[data-model='defender']")
+    page.wait_for_timeout(500)
+    page.click("[data-aircon='false']")
+    page.wait_for_timeout(800)
+    assert page.text_content("#veh-msg") == "Saved."
+    assert page.get_attribute("[data-model='defender']", "aria-pressed") == "true"
+    assert page.get_attribute("[data-aircon='false']", "aria-pressed") == "true"
+    assert page.text_content("#veh-name") == "Defender Td5, no air con"
+    assert api(page, "/api/health")["vehicle"] == {"reg": "", "model": "defender", "aircon": False}
 
 
 def network(page): go_home(page); page.click("#open-net")
@@ -372,7 +390,8 @@ def updates_installed(page):
     assert st["ok"] and st["installed"]["subject"].startswith("Test: a third version"), st["log"]
 
 
-SCREENS = [("home", home, True), ("gauges-driving", gauges_driving, True),
+SCREENS = [("home", home, True), ("vehicle", vehicle_unset, True), ("vehicle-set", vehicle_set, True),
+           ("gauges-driving", gauges_driving, True),
            ("gauges-engine-check", gauges_check, True), ("gauges-record-choose", gauges_record_choose, True),
            ("gauges-recording-diag", gauges_recording_diag, True), ("gauges-mark", gauges_mark, True),
            ("gauges-marked", gauges_marked, True), ("gauges-diag-saved", gauges_diag_saved, False),
@@ -435,6 +454,7 @@ BACK_TRIPS = [
     (["#open-quick", "[data-qc='ecu']"], "ecu", "quick"), (["#open-faults", "#gauges-nav"], "gauges", "faults"),
     (["#open-history"], "history", "chooser"), (["#open-history", "#open-storage"], "storage", "history"),
     (["#open-quick", "#qc-report"], "history", "quick"), (["#open-faults", "#fc-report"], "history", "faults"),
+    (["#open-vehicle"], "vehicle", "chooser"),
 ]
 
 
@@ -499,3 +519,29 @@ def test_report_button_opens_the_saved_report(page):
     page.wait_for_timeout(1200)
     assert page.get_attribute(f"[data-hist='{rid}']", "aria-current") == "true"
     assert page.get_attribute("#hist-frame", "src").startswith(f"/api/history/{rid}/report")
+
+
+def test_air_con_faults_follow_your_vehicle(page):
+    """Not set: the air con faults count, with a hint. Fitted: they count. Not fitted: grey, and not counted."""
+    vfile = HOME["dir"] / "td5-launcher" / "vehicle.json"
+    saved = json.loads(vfile.read_text()) if vfile.exists() else {}
+    try:
+        for aircon, grey, hint in ((None, False, True), (True, False, False), (False, True, False)):
+            v = {k: x for k, x in saved.items() if k != "aircon"}
+            if aircon is not None:
+                v["aircon"] = aircon
+            vfile.write_text(json.dumps(v))
+            page.reload()
+            page.wait_for_timeout(1500)
+            faults_start(page)
+            page.wait_for_timeout(1500)
+            if "air conditioning" not in page.inner_text("#faults"):
+                faults_engine_read(page)
+            text = page.inner_text("#faults")
+            lists = text.split("Also set")[0].split("No air con fitted?")[0]
+            assert ("Normal with no air con fitted" in text) is grey, text
+            assert ("No air con fitted?" in text) is hint, text
+            assert ("air conditioning" in lists) is not grey, text
+    finally:
+        vfile.write_text(json.dumps(saved))
+        page.reload()

@@ -9,7 +9,7 @@ drifts from the rules fails even if it still agrees with itself.
 ENGINE_SERVICES = {0x81, 0x82, 0x3E, 0x1A, 0x21, 0x20}
 
 # The one engine write the owner asked for on 12 Dec 2026, byte for byte, only in its own mode:
-# clear the fault memory, StartRoutine DD with 18 zero bytes. Proven on the truck (raw logs in
+# clear the fault memory, StartRoutine DD with 18 zero bytes. Proven on the reference Defender (raw logs in
 # reference/: the ECU answered 71 DD).
 ENGINE_CLEAR = bytes.fromhex("31 DD") + bytes(18)
 

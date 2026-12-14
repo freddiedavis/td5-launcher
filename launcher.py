@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+# td5-launcher, a touch-screen diagnostic tool for the Land Rover Td5 on a Raspberry Pi.
+# Copyright (C) 2026 freddiedavis and contributors. SPDX-License-Identifier: GPL-3.0-or-later
+# Free software under the GNU General Public License, version 3 or later, with NO WARRANTY: see
+# LICENSE. The embedded Fira Sans font is under the SIL Open Font License 1.1 (LICENSES/).
 """Td5 tool launcher.
 
 A touch page that asks which diagnostic tool to load, discovery2-diag or openhood,
@@ -105,8 +109,11 @@ def command_for(tool):
     cable = find_cable()
     if not cable:
         raise LaunchError("No USB cable found. Plug the KKL cable into the Pi, then try again.")
+    # --car only names openhood's own test history, where a run is compared with earlier runs of
+    # the same name. The model, never a VIN or a reg (openhood refuses a VIN anyway).
+    car = OPENHOOD_CAR.get(HISTORY.vehicle()["model"], "Land Rover Td5")
     argv = [exe, "watch", "--profile", OPENHOOD_PROFILE, "--port", cable,
-            "--adapter", "kkl", "--no-open", "--car", "Defender"]
+            "--adapter", "kkl", "--no-open", "--car", car]
     return argv, HOME, {}
 
 
@@ -230,7 +237,8 @@ def health():
     return {"cable": find_cable(), "power": power_state(), "temp": temperature(),
             "net": network_state(), "clock_synced": clock_synced(),
             "brightness": brightness_pct(), "user": USER, "run": RUN_ID,
-            "recording": int(time.monotonic() - rec["started"]) if rec else None}
+            "recording": int(time.monotonic() - rec["started"]) if rec else None,
+            "vehicle": HISTORY.vehicle()}
 
 
 # --- The running tool ---------------------------------------------------------------
@@ -238,7 +246,7 @@ def health():
 # --- Quiet line ---------------------------------------------------------------------------
 # A Td5 keeps its diagnostic session open until the K-line has been quiet for a few seconds, and
 # every refused connect starts that wait again. discovery2-diag sends StopCommunication, waits 5 s,
-# then connects, and that works every time on Fred's Defender. openhood connects straight away and
+# then connects, and that works every time on the reference Defender. openhood connects straight away and
 # retries every 5 s, so right after another tool it was refused over and over (12 Dec logs: "The
 # engine ECU still has the last session open"). So the launcher keeps the line quiet first.
 QUIET_BEFORE_CONNECT = 8   # s of silence before openhood connects
@@ -421,8 +429,8 @@ UPDATER = Updater()
 
 
 # --- Update the launcher from GitHub ------------------------------------------------------------
-# Fred, 13 Dec 2026: "now it's on github, is there an option of update from github? Rather than scp
-# every time". td5-setup.sh clones the repo into REPO_DIR with a read-only deploy key, following a
+# So a Pi can update without copying files over SSH. td5-setup.sh clones the repo into REPO_DIR
+# (over HTTPS for the public repo, or with a read-only deploy key for a private fork), following a
 # branch (main unless switched). An install fetches that branch and takes its launcher.py, then:
 #   1. it must compile, and a trial copy started on a spare port must serve the page and
 #      /api/status, or it isn't put in place;
@@ -983,8 +991,8 @@ def install_port_guard(allows, unit=None):
 """
 
 # --- The Dashboard, read only ----------------------------------------------------------------
-# Fred, 12 Dec 2026: guard discovery2-diag's Dashboard so it can only read, now that clearing,
-# the output tests and the bleeds are in the launcher. The Dashboard's page has no admin gate
+# discovery2-diag's Dashboard is guarded so it can only read, now that clearing, the output tests
+# and the bleeds are in the launcher, each with its own checks. The Dashboard's page has no admin gate
 # on /command, and from there it can send 31 DD (clear), the 30 xx output tests, 31 C2 injector
 # pulses and every Wabco routine (bleeds, valve tests, pump, SLS). The launcher no longer runs
 # "python tools/dashboard.py". It runs this, which installs the port guard and then starts the
@@ -1066,7 +1074,7 @@ def read_brake_switches():
     """One read of LID 0x1E: openhood first (tested on a 1999 Defender), then discovery2-diag."""
     cable = find_cable()
     if not cable:
-        raise LaunchError("No USB cable found. Plug the KKL cable into the Pi and the truck, then try again.")
+        raise LaunchError("No USB cable found. Plug the KKL cable into the Pi and the vehicle, then try again.")
     attempts, logs = [], []
     exe = openhood_exe()
     if exe:
@@ -1114,7 +1122,7 @@ def brake_verdict(r):
     if all(r[step]["second_bit"] == 1 for step in BRAKE_STEPS):
         # The 1999 Defender openhood read looked exactly like this: no cruise, contact not wired.
         notes.append("The second contact (used for cruise control) isn't reported by this engine ECU. "
-                     "That's normal on a Defender without cruise control, so it isn't counted.")
+                     "That's normal without cruise control, so it isn't counted.")
     else:
         if rel2["second_bit"] != base:
             fails.append("The second contact didn't go back when you let go of the pedal, so the switch "
@@ -1344,7 +1352,7 @@ class AbsCheck:
             raise LaunchError("discovery2-diag isn't installed. Run td5-setup.sh on the Pi.")
         cable = find_cable()
         if not cable:
-            raise LaunchError("No USB cable found. Plug the KKL cable into the Pi and the truck, then try again.")
+            raise LaunchError("No USB cable found. Plug the KKL cable into the Pi and the vehicle, then try again.")
         cable_free_for_check()
         with self.lock:
             if self.running:
@@ -1404,7 +1412,7 @@ ABS = AbsCheck()
 
 
 # --- ABS tools: clear codes, pump run, live view ------------------------------------------
-# Fred asked for these on 12 Dec, knowing they go past the read-only rule. Each write is allowed
+# These go past the read-only rule on purpose, and were agreed one by one. Each write is allowed
 # byte for byte, and only in its own mode; everything else is the same reads as the ABS check.
 #   clear  14 FF FF                       discovery2-diag and ostler: proven on a Discovery 2's
 #                                         Wabco (same Wabco D family as the Defender's)
@@ -1426,7 +1434,7 @@ from d2diag.slabs import SLABS_ADDRESS, Slabs
 MODE = sys.argv[2]
 READS = {0x81, 0x82, 0x1A, 0x21, 0x3E, 0x20}
 EXTRA = {"clear": {bytes.fromhex("14ffff")}, "pump": {bytes.fromhex("312508fa")}, "watch": set()}[MODE]
-STANDSTILL = "7c 00 7c 00 7c 00 7c 00"   # 21 43 with the wheels still (Fred's Defender and a D2)
+STANDSTILL = "7c 00 7c 00 7c 00 7c 00"   # 21 43 with the wheels still (the reference Defender and a D2)
 
 def ok(payload):
     return bool(payload) and (payload[0] in READS or payload in EXTRA)
@@ -1548,7 +1556,7 @@ if __name__ == "__main__":
 ABS_SENSOR_ORDER = ("front right", "front left", "rear right", "rear left")  # 21 50, D2 notes
 ABS_SENSOR_V = 0.019          # 0x72 = 2.17 V (discovery2-diag, read off the factory tool)
 ABS_SENSOR_OK = (1.9, 2.5)    # Wabco: 2.0 to 2.4 V at rest, with a little margin for the scale
-# 21 43: two bytes a wheel. 7C 00 with the wheels still (Fred's Defender and a D2, where the factory
+# 21 43: two bytes a wheel. 7C 00 with the wheels still (the reference Defender and a D2, where the factory
 # tool shows it as 1.7 km/h, its floor). The scale and the wheel order aren't known for sure, so
 # the live view only says still or turning, and which wheels have turned since it started.
 ABS_STILL = bytes.fromhex("7c00")
@@ -1637,7 +1645,7 @@ class AbsTools:
             raise LaunchError("discovery2-diag isn't installed. Run td5-setup.sh on the Pi.")
         cable = find_cable()
         if not cable:
-            raise LaunchError("No USB cable found. Plug the KKL cable into the Pi and the truck, then try again.")
+            raise LaunchError("No USB cable found. Plug the KKL cable into the Pi and the vehicle, then try again.")
         cable_free_for_check()
         with self.lock:
             if self.running:
@@ -1760,7 +1768,7 @@ RECORD_KEYS = ["rpm", "speed", "boost", "coolant", "fuelTemp", "airTemp", "maf",
                "pedal", "pedal2", "pedal3", "pedalSupply", "idleError",
                "balance1", "balance2", "balance3", "balance4", "balance5", "ambientKpa", "brake", "clutch",
                "mapKpa", "mafVolts", "wastegate"]
-# The Mark buttons while recording: what the truck was doing, so the data can be matched to it.
+# The Mark buttons while recording: what the vehicle was doing, so the data can be matched to it.
 MARKS = ("Idle", "Full throttle", "Lift off", "Steady cruise", "Something odd")
 RECORD_LIMIT = 200 * 1024 * 1024  # each file of a recording stops there
 RX_PEDAL = re.compile(r"<- ((?:[0-9A-F]{2} )*?)61 1B ((?:[0-9A-F]{2} ?)+)")
@@ -1789,6 +1797,8 @@ def diagnostic_header(csv_name):
              f"The gauge values for the same drive are in {csv_name}."]
     if names:
         lines.append(f"Engine ECU: {', '.join(names)}.")
+    if HISTORY.vehicle()["model"]:
+        lines.append(f"Vehicle: Land Rover {model_name(HISTORY.vehicle())}.")
     if clock_synced() is False:
         lines.append("The Pi's clock wasn't set from the internet, so the date may be wrong.")
     lines += ["Each line: seconds since Record was pressed (below 0 is from before), then openhood's",
@@ -2058,8 +2068,8 @@ class GaugeFeed:
     def _manifold(self, line):
         """61 1C: 16-bit words, manifold pressure in 0.01 kPa at data offset 0 (openhood and
         discovery2-diag agree, and it reads the outside air pressure with the engine off) and the
-        MAF sensor in mV at offset 6. discovery2-diag has the voltage only as a candidate; on Fred's
-        truck it went with the air mass: 0.06 V with the key on, 1.75 to 2.0 V at idle."""
+        MAF sensor in mV at offset 6. discovery2-diag has the voltage only as a candidate; on the
+        reference Defender it went with the air mass: 0.06 V with the key on, 1.75 to 2.0 V at idle."""
         m = RX_MANIFOLD.search(line)
         data = bytes.fromhex(m.group(1))[:-1] if m else b""
         if len(data) < 8:
@@ -2069,9 +2079,9 @@ class GaugeFeed:
 
     def _fuelling(self, line):
         """61 1D: the wastegate control, data offset 17, 0 to 255 for 0 to 100 % (a discovery2-diag
-        candidate, not confirmed: Fred's truck has only been logged at idle, where it drifted from
-        16 % to 8 % as the engine warmed). discovery2-diag's EGR at offset 15 is left out: on the
-        truck, offsets 14 and 15 repeat the injected fuel (offset 6) in 197 of 198 answers, so
+        candidate, not confirmed: the reference Defender has only been logged at idle, where it
+        drifted from 16 % to 8 % as the engine warmed). discovery2-diag's EGR at offset 15 is left
+        out: on that Defender, offsets 14 and 15 repeat the injected fuel (offset 6) in 197 of 198 answers, so
         it's a fuel figure, not the EGR valve."""
         m = RX_FUELLING.search(line)
         data = bytes.fromhex(m.group(1))[:-1] if m else b""
@@ -2083,7 +2093,7 @@ class GaugeFeed:
         """The accelerator pedal tracks, from the raw 61 1B answer openhood logs. openhood names
         only track 1 and the supply; the tracks are 16-bit mV at data offsets 0, 2 and 4
         (discovery2-diag and openhood agree on that layout). The supply sits at offset 8 in a
-        10-byte answer (openhood's 1999 Defender) and at offset 6 in an 8-byte one: Fred's 1999
+        10-byte answer (openhood's 1999 Defender) and at offset 6 in an 8-byte one: the reference 1999
         Defender answers `61 1B 02 66 11 42 00 00 13 9D`, so 0.61 V, 4.42 V, track 3 unused
         and a 5.02 V supply. openhood shows no supply for the short answer, so this fills it in.
         The frame's last byte is its checksum."""
@@ -2284,7 +2294,7 @@ class EcuInfo:
     def start(self):
         cable = find_cable()
         if not cable:
-            raise LaunchError("No USB cable found. Plug the KKL cable into the Pi and the truck, then try again.")
+            raise LaunchError("No USB cable found. Plug the KKL cable into the Pi and the vehicle, then try again.")
         cable_free_for_check()
         with self.lock:
             if self.running:
@@ -2295,7 +2305,7 @@ class EcuInfo:
 
     def _openhood(self, exe, cable, logs):
         """The fallback. openhood refuses anything that isn't a read, but it connects once per
-        request, and on Fred's truck the second connect straight after the first was refused (the
+        request, and on the reference Defender the second connect straight after the first was refused (the
         ECU still had the session), so each one waits for a quiet line first. The long VIN answer
         means an NNN ECU, and Ekaitza only asks an NNN for its part number."""
         raw = {}
@@ -2324,7 +2334,7 @@ class EcuInfo:
 
     def _d2(self, cable, logs):
         """First choice: one session for all three reads. discovery2-diag clears any stale session
-        and waits for a quiet line before it connects, which worked every time on Fred's truck."""
+        and waits for a quiet line before it connects, which worked every time on the reference Defender."""
         try:
             r = subprocess.run([sys.executable, "-c", ECU_HELPER, cable], cwd=D2_DIR,
                                env={**os.environ, "PYTHONPATH": "src"}, capture_output=True, text=True, timeout=90)
@@ -2390,8 +2400,8 @@ ECU = EcuInfo()
 # The Td5 keeps its faults as a 35-byte block, one bit a fault, read with 21 3B (not the standard
 # fault services). The names come from discovery2-diag's list, Ekaitza's Td5 tool checked against
 # the factory tool; a name ends in (Current) for a fault there now, or (Logged) for a stored one.
-# Clearing is StartRoutine DD with 18 zero bytes. Fred asked for it on 12 Dec 2026; it's what the
-# Dashboard sent on the truck, three times, and the ECU answered 71 DD each time (raw logs in
+# Clearing is StartRoutine DD with 18 zero bytes, added on purpose: it's what the Dashboard sent
+# on the reference Defender, three times, and the ECU answered 71 DD each time (raw logs in
 # reference/; the engine was idling). It's allowed byte for byte and only in clear mode. Apart
 # from that, both modes send exactly what ECU info sends: connect, the session and unlock every
 # Td5 read needs, reads, keep-alive and disconnect.
@@ -2572,7 +2582,7 @@ class EngineFaults:
             raise LaunchError("discovery2-diag isn't installed. Run td5-setup.sh on the Pi.")
         cable = find_cable()
         if not cable:
-            raise LaunchError("No USB cable found. Plug the KKL cable into the Pi and the truck, then try again.")
+            raise LaunchError("No USB cable found. Plug the KKL cable into the Pi and the vehicle, then try again.")
         cable_free_for_check()
         with self.lock:
             if self.running:
@@ -2636,19 +2646,19 @@ ENGINE_FAULTS = EngineFaults()
 
 
 # --- Test benches: engine output tests and ABS bleeds ---------------------------------------
-# Fred asked for these on 12 Dec 2026, knowing they're writes: "add the engine output tests, inj
-# click test, but not immo status. Add abs modulator and power bleed". Like a Nanocom, a bench
+# These are writes, added on purpose: the engine output tests and injector click, and the ABS power
+# and modulator bleeds, but nothing to do with the immobiliser. Like a Nanocom, a bench
 # connects once, then runs one test at a time when asked, so the ABS unit's long wake-up happens
 # once, not once a wheel. Each write is allowed byte for byte, and only in its own bench. The bytes
 # were captured from the factory tool by discovery2-diag (on a Discovery 2 Td5 and its Wabco unit)
-# and haven't been run on this Defender yet.
+# and aren't confirmed on a Defender yet.
 #
 # Engine ECU, and only with the engine stopped (21 09 must read 0 rpm right before each test):
 #   30 A1 FF  fuel pump               30 A2 FF  engine warning lamp
 #   30 B3 FF  glow plugs              30 B7 FF  rev counter sweep        30 BA FF  temp gauge sweep
 #   31 C2 0n  injector n click, n 1 to 5 (the click test in Land Rover's injector bulletin)
-#   Not added: A/C clutch and fan (no air con), EGR and wastegate (PWM, with parameters), and the
-#   immobiliser routines, which Fred ruled out.
+#   Not added: A/C clutch and fan, EGR and wastegate (PWM, with parameters), and the immobiliser
+#   routines, which are ruled out.
 # ABS unit, and only with all four wheels still (21 43):
 #   31 22 04 00 49 C4 + 8 x 00   power bleed start: runs the pump through the modulator
 #   31 22 04 00 40 00 + 8 x 00   power bleed stop: always sent after a start, whatever happens
@@ -3021,7 +3031,7 @@ class Bench:
             raise LaunchError("discovery2-diag isn't installed. Run td5-setup.sh on the Pi.")
         cable = find_cable()
         if not cable:
-            raise LaunchError("No USB cable found. Plug the KKL cable into the Pi and the truck, then try again.")
+            raise LaunchError("No USB cable found. Plug the KKL cable into the Pi and the vehicle, then try again.")
         with self.lock:
             if self.running:
                 return                      # already connected, or connecting
@@ -3178,8 +3188,8 @@ BENCHES = {
 
 
 # --- Fault history: every finished fault read and clear, kept as a report -------------------
-# Fred, 13 Dec 2026: keep the fault codes as PDFs, with the reg, and a way to clear the logs so
-# they don't fill the SD card. Every engine or ABS read and clear that got an answer is saved.
+# The fault codes are kept as reports (PDF on request, with the reg), and the logs can be cleared
+# so they don't fill the SD card. Every engine or ABS read and clear that got an answer is saved.
 # Jobs less than REPORT_GAP apart go in one report, so a Quick check and the clear after it are
 # one sheet. A report is a JSON file in ~/td5-logs/history. Its PDF is made when asked, by the
 # Pi's own Chromium running headless, and can be copied to a USB stick. Nothing here touches the
@@ -3187,6 +3197,19 @@ BENCHES = {
 
 HISTORY_DIR = LOG_DIR / "history"
 VEHICLE_FILE = APP_DIR / "vehicle.json"
+# The vehicle the launcher is fitted to. The model and whether air con is fitted change the hints,
+# the wording and which faults count, never what's sent to either ECU.
+MODELS = {"defender": "Defender Td5", "discovery2": "Discovery 2 Td5"}
+
+
+# The name openhood keeps its test history under, for each model.
+OPENHOOD_CAR = {"defender": "Defender", "discovery2": "Discovery 2"}
+
+
+def model_name(v):
+    return MODELS.get((v or {}).get("model"), "Td5")
+
+
 REPORT_GAP = 15 * 60
 REPORT_ID = re.compile(r"^\d{8}-\d{6}(?:-\d{1,3})?$")
 KEEP_JOB = {"engine_read": lambda r: "faults" in r, "engine_clear": lambda r: "before" in r,
@@ -3220,7 +3243,10 @@ def write_json(path, obj):
 
 
 def _counted(items):
-    return [f for f in items or [] if f.get("kind") != "aircon"]
+    """The faults that count. Without air con fitted, the engine ECU always reports the air con fan
+    and clutch drives as open loads, so they're left out then, and only then."""
+    skip = HISTORY.vehicle()["aircon"] is False
+    return [f for f in items or [] if not (skip and f.get("kind") == "aircon")]
 
 
 def engine_after(job):
@@ -3313,8 +3339,8 @@ def _engine_lists(b, label=""):
     out = (f'<div class="cols"><div><h3>{label}Current faults</h3>{_fault_items(_counted(cur), False)}</div>'
            f'<div><h3>{label}Stored faults</h3>{_fault_items(_counted(sto), False)}</div></div>')
     ac = sorted({f["text"] for f in cur + sto if f.get("kind") == "aircon"})
-    if ac:
-        out += (f'<p class="fine">Also set: {html.escape(", ".join(ac))}. Normal on a Defender without air con, '
+    if ac and HISTORY.vehicle()["aircon"] is False:
+        out += (f'<p class="fine">Also set: {html.escape(", ".join(ac))}. Normal with no air con fitted, '
                 "so they don't count.</p>")
     if b.get("unnamed"):
         out += f'<p class="fine">Set bits with no name: {html.escape("; ".join(f["text"] for f in b["unnamed"]))}.</p>'
@@ -3390,7 +3416,7 @@ def report_html(rep):
         facts.append(("VIN", html.escape(ecu["vin"])))
     rows = "".join(f"<tr><th>{k}</th><td>{v}</td></tr>" for k, v in facts)
     reg_html = f'<div class="reg">{html.escape(reg)}</div>' if reg else '<div class="reg none">No reg entered</div>'
-    body = (f'<div class="head"><div><h1>Fault report</h1><p class="sub">Land Rover Defender Td5</p></div>{reg_html}</div>'
+    body = (f'<div class="head"><div><h1>Fault report</h1><p class="sub">Land Rover {html.escape(model_name(HISTORY.vehicle()))}</p></div>{reg_html}</div>'
             f'<table class="facts">{rows}</table>' + "".join(_job_html(j) for j in jobs) +
             '<p class="foot">Saved by the Td5 launcher. Fault codes are as the engine ECU and ABS unit reported '
             "them.</p>")
@@ -3502,14 +3528,34 @@ class History:
 
     # --- the vehicle ---
     def vehicle(self):
+        """The reg, the model (None until chosen) and air con (None until set)."""
         try:
             v = json.loads(VEHICLE_FILE.read_text())
         except (OSError, ValueError):
-            return {"reg": ""}
-        return {"reg": v.get("reg") or ""} if isinstance(v, dict) else {"reg": ""}
+            v = {}
+        v = v if isinstance(v, dict) else {}
+        return {"reg": v.get("reg") or "", "model": v.get("model") if v.get("model") in MODELS else None,
+                "aircon": v["aircon"] if isinstance(v.get("aircon"), bool) else None}
+
+    def set_vehicle(self, data):
+        """Change any of the reg, the model and air con, leaving the others as they are."""
+        with self.lock:
+            v = self.vehicle()
+            if "model" in data:
+                if not isinstance(data["model"], str) or data["model"] not in MODELS:
+                    raise LaunchError("Choose a Defender Td5 or a Discovery 2 Td5.")
+                v["model"] = data["model"]
+            if "aircon" in data:
+                if not isinstance(data["aircon"], bool):
+                    raise LaunchError("Air con is either fitted or not.")
+                v["aircon"] = data["aircon"]
+            if "reg" in data:
+                clean_reg(data["reg"])      # refuse a bad reg before saving anything
+            write_json(VEHICLE_FILE, v)
+            return self.set_reg(data["reg"]) if "reg" in data else v
 
     def set_reg(self, reg):
-        """The truck's reg: it goes on every new report, and on saved ones that have none yet."""
+        """The reg: it goes on every new report, and on saved ones that have none yet."""
         with self.lock:
             v = {**self.vehicle(), "reg": clean_reg(reg)}
             write_json(VEHICLE_FILE, v)
@@ -3852,7 +3898,7 @@ class Handler(BaseHTTPRequestHandler):
             GAUGES.stop_recording()
             return self._json(200, GAUGES.state())
         if p == "/api/vehicle":
-            return self._json(200, HISTORY.set_reg(self.body.get("reg")))
+            return self._json(200, HISTORY.set_vehicle(self.body))
         m = re.fullmatch(r"/api/history/([0-9-]+)/(edit|delete|pdf|usb)", p)
         if m:
             rid, what = m.groups()
@@ -3885,7 +3931,7 @@ PAGE_TEMPLATE = r"""<!doctype html>
 <title>Td5 tools</title>
 <style>
 /*FONTS*/
-  /* Daylight palette taken from the truck: bare aluminium panels, Bronze Green, and the dash's
+  /* Daylight palette taken from a Defender: bare aluminium panels, Bronze Green, and the dash's
      tell-tale lamps. Colour only ever means status; everything else stays alloy and bronze. */
   :root { color-scheme:light;
     --paper:#ffffff; --alloy:#e8ece7; --alloy-press:#d9dfd8; --rivet:#b5beb4;
@@ -4181,6 +4227,18 @@ PAGE_TEMPLATE = r"""<!doctype html>
   .item b { display:block; font-size:19px; font-weight:800; line-height:1.15; }
   .item .desc { display:block; margin-top:2px; font-size:13.5px; line-height:1.3; color:var(--muted); }
   .home-foot .other { font-size:14px; font-weight:700; color:var(--muted); }
+  .home-foot .veh { display:flex; flex-direction:column; align-items:flex-start; justify-content:center; gap:1px;
+                    padding:0 12px; line-height:1.15; text-align:left; }
+  .home-foot .veh small { font-size:12px; font-weight:700; color:var(--muted); }
+  .home-foot .veh.unset { border-color:var(--amber); background:var(--amber-wash); }
+  .veh-rows { display:flex; flex-direction:column; gap:10px; }
+  .veh-row { display:grid; grid-template-columns:1fr auto; align-items:center; gap:18px; padding:12px 16px;
+             border:2px solid var(--rivet); border-radius:12px; }
+  .veh-row h2 { margin:0; font-size:20px; font-weight:800; }
+  .veh-row p { margin:2px 0 0; font-size:15px; line-height:1.35; color:var(--muted); }
+  .veh-seg button { min-height:52px; padding:0 18px; font-size:17px; font-weight:700; }
+  .veh-reg { display:flex; align-items:center; gap:10px; }
+  #veh-plate { font-size:20px; }
   .home-foot .btn.quiet { padding:0 10px; }
 
   /* ---- quick check ---- */
@@ -4409,6 +4467,7 @@ PAGE_TEMPLATE = r"""<!doctype html>
       </div>
     </div>
     <div class="home-foot">
+      <button type="button" class="btn veh unset" id="open-vehicle"><small>Your vehicle</small><span id="veh-name">Not set yet</span></button>
       <p class="note" id="running"></p>
       <button type="button" class="btn" id="stop" hidden>Stop it</button>
       <span class="other">Other tools:</span>
@@ -4438,7 +4497,7 @@ PAGE_TEMPLATE = r"""<!doctype html>
       <h1>Output tests</h1>
       <button type="button" class="btn primary" id="ot-conn">Connect</button>
     </div>
-    <ul class="pre"><li>Ignition on</li><li>Engine off</li><li>Truck parked</li></ul>
+    <ul class="pre"><li>Ignition on</li><li>Engine off</li><li>Vehicle parked</li></ul>
     <div class="bench">
       <div class="bench-side">
         <div class="bench-card">
@@ -4696,6 +4755,39 @@ PAGE_TEMPLATE = r"""<!doctype html>
     <p class="note" id="st-msg" role="status"></p>
   </section>
 
+  <section id="vehicle" class="panel work" hidden>
+    <div class="panel-head">
+      <button type="button" class="btn back">Back</button>
+      <h1>Your vehicle</h1>
+      <span></span>
+    </div>
+    <div class="veh-rows">
+      <div class="veh-row">
+        <div><h2>Model</h2><p>Both have the same Td5 engine ECU and a Wabco ABS unit. The hints and the reports follow it.</p></div>
+        <div class="seg veh-seg" role="group" aria-label="Model">
+          <button type="button" data-model="defender" aria-pressed="false">Defender Td5</button>
+          <button type="button" data-model="discovery2" aria-pressed="false">Discovery 2 Td5</button>
+        </div>
+      </div>
+      <div class="veh-row">
+        <div><h2>Air con</h2><p>With no air con fitted, the engine ECU always reports the air con fan and clutch drives as
+          faults. Choose Not fitted and those show in grey and don't count.</p></div>
+        <div class="seg veh-seg" role="group" aria-label="Air con">
+          <button type="button" data-aircon="true" aria-pressed="false">Fitted</button>
+          <button type="button" data-aircon="false" aria-pressed="false">Not fitted</button>
+        </div>
+      </div>
+      <div class="veh-row">
+        <div><h2>Reg</h2><p>Goes on every fault report. Optional.</p></div>
+        <div class="veh-reg"><span class="plate none" id="veh-plate">None</span>
+          <button type="button" class="btn" id="veh-reg-btn">Change</button></div>
+      </div>
+    </div>
+    <p class="note">These change the hints, the wording and which faults count. They never change what's sent to the
+      engine ECU or the ABS unit.</p>
+    <p class="note" id="veh-msg" role="status"></p>
+  </section>
+
   <section id="updates" class="panel work" hidden>
     <div class="panel-head">
       <button type="button" class="btn back">Back</button>
@@ -4761,7 +4853,7 @@ PAGE_TEMPLATE = r"""<!doctype html>
       </button>
     </div>
     <p class="note">Both only keep what openhood already reads, so nothing extra is sent to the engine ECU.
-      While it records, press Mark to note what the truck is doing.</p>
+      While it records, press Mark to note what the vehicle is doing.</p>
     <div class="kp-foot"><button type="button" class="btn" id="rp-cancel">Cancel</button></div>
   </div>
 </div>
@@ -4769,7 +4861,7 @@ PAGE_TEMPLATE = r"""<!doctype html>
 <div class="keypad" id="mark-pick" hidden>
   <div class="kp-box" role="dialog" aria-modal="true" aria-labelledby="mp-title">
     <div class="kp-head"><b id="mp-title">Mark this moment</b></div>
-    <p class="note">The mark goes into the recording with the time, so the data can be matched to what the truck
+    <p class="note">The mark goes into the recording with the time, so the data can be matched to what the vehicle
       was doing. Best pressed by a passenger.</p>
     <div class="mark-keys" id="mp-keys"></div>
     <p class="note" id="mp-last"></p>
@@ -4784,6 +4876,10 @@ let poll = null, busy = false, lastHealth = null;
 let ohPage = false;  // openhood's own page was opened (All values, Other tools), not only Gauges
 let runId = null;   // the launcher's: a new one means it restarted (an update), so reload
 let liveOn = false;  // the live ABS view has a session open on the Pi
+// The vehicle set under Your vehicle: it changes the hints and wording, never what's sent.
+let vehicle = { reg: "", model: null, aircon: null };
+const MODEL_NAMES = { defender: "Defender Td5", discovery2: "Discovery 2 Td5" };
+const modelName = () => MODEL_NAMES[vehicle.model] || "Td5";
 
 // Back goes to the screen you came from (Home if none), not always Home. Each screen notes where
 // it was opened from; going back doesn't note anything, so Back then Back walks back out.
@@ -4792,7 +4888,7 @@ const REOPEN = {
   brake: () => openBrake(), ecu: () => openEcu(), outputs: () => openBench("engine"), bleed: () => openBench("abs"),
   gauges: () => openGauges(), network: () => openNetwork(), updates: () => openUpdates(),
   abslive: () => openAbsLive(), abstool: () => openAbsJob(absJob), history: () => openHistory(),
-  storage: () => openStorage(),
+  storage: () => openStorage(), vehicle: () => openVehicle(),
 };
 let here = "chooser", backing = null;
 const cameFrom = {};
@@ -4809,7 +4905,7 @@ function show(which) {
     here = which;
   }
   for (const id of ["chooser", "gauges", "network", "brake", "abs", "abstool", "abslive", "ecu", "faults", "quick",
-                    "outputs", "bleed", "updates", "history", "storage", "message"]) $("#" + id).hidden = which !== id;
+                    "outputs", "bleed", "updates", "history", "storage", "vehicle", "message"]) $("#" + id).hidden = which !== id;
   // Leaving a bench's screen lets go of its unit (the Pi also does after 20 s unseen).
   if (bench.key && which !== (bench.key === "engine" ? "outputs" : "bleed")) {
     api(`/api/bench/${bench.key}/disconnect`, "POST").catch(() => {});
@@ -4957,6 +5053,7 @@ function renderHealth(h) {
   if (runId && h.run && h.run !== runId) return location.reload();
   runId = runId || h.run;
   lastHealth = h;
+  setVehicle(h.vehicle);
   chip("#chip-rec", num(h.recording) ? `Rec ${clock(h.recording)}` : null, "bad");
   chip("#chip-cable", h.cable ? "Cable" : "No cable", h.cable ? "ok" : "");
   const p = h.power;
@@ -5044,7 +5141,7 @@ function renderUpdates(st) {
   const parts = [`<p class="up-ver"><b>Installed:</b> ${ver}</p>`];
   if (!st.set_up) {
     setLamp(lamp, ["", "Not set up"], "sm");
-    parts.push(`<p class="fine">Not set up yet. Run td5-setup.sh once: it gives the Pi a read-only key to the repo and makes the clone (INSTALL.md, Updating the launcher).</p>`);
+    parts.push(`<p class="fine">Not set up yet. Run td5-setup.sh once: it makes the clone of the repo that updates come from (INSTALL.md, Updating the launcher).</p>`);
   } else {
     parts.push(`<p class="fine">Follows <b>${esc(st.branch || "?")}</b> on GitHub.${st.backups ? ` ${st.backups} backup${st.backups > 1 ? "s" : ""} kept for Roll back.` : ""}</p>`);
     if (!res) setLamp(lamp, ["", "Not checked"], "sm");
@@ -5179,7 +5276,7 @@ function faultList(block) {
 
 const ABS_HINTS = {
   pump: "Pump: check the ABS pump fuse and relay first, as they're cheap. If they're fine, the pump motor itself is " +
-        "sticking. It's part of the modulator, and Defender owners with this code report the ABS, traction control " +
+        "sticking. It's part of the modulator, and owners with this code report the ABS, traction control " +
         "and red brake lights.",
   shuttle: "Shuttle valve: the switch on the modulator or its plug is the usual cause. The switch is sold on its own " +
            "(Wabco SWO500030, same part on Defender and Discovery 2). Check the ABS unit's earth as well.",
@@ -5217,12 +5314,12 @@ function renderAbs(st) {
     if (st.log) { rawWrap.hidden = false; raw.textContent = st.log; }
   } else if (r.blocked && r.blocked.length) {
     body = '<p class="lead">The check tried to send something that isn\'t a read, and it was blocked before ' +
-      "reaching the cable. Nothing was changed.</p>" + `<p class="fine">Tell Claude: ${esc(r.blocked.join(", "))}</p>`;
+      "reaching the cable. Nothing was changed.</p>" + `<p class="fine">Please report this on the project's GitHub page: ${esc(r.blocked.join(", "))}</p>`;
   } else if (!r.answered) {
     body = '<p class="lead">The ABS unit didn\'t answer. Nothing was changed.</p><ul>' +
-      "<li>It stops answering once the truck has moved. Turn the key off, then on, and run it again before driving.</li>" +
+      "<li>It stops answering once the vehicle has moved. Turn the key off, then on, and run it again before driving.</li>" +
       "<li>Still nothing? Try once more with the engine idling, or check the ABS unit's earth: a bad earth stops it talking too.</li>" +
-      "<li>If it never answers, this Defender's unit uses a different address, and it needs pscan or a Nanocom.</li></ul>";
+      "<li>If it never answers, this unit may use a different address, and it needs pscan or a Nanocom.</li></ul>";
     if (r.error) { rawWrap.hidden = false; raw.textContent = r.error; }
   } else {
     const kinds = new Set([r.current, r.logged].flatMap((b) => (b && b.faults ? b.faults.map((f) => f.kind) : [])));
@@ -5263,13 +5360,13 @@ const ABS_JOBS = {
   clear: {
     title: "Clear ABS codes", go: "Clear codes", danger: false,
     points: [
-      "Ignition on, engine off, truck standing still.",
+      "Ignition on, engine off, vehicle standing still.",
       "It wipes the ABS unit's fault memory, current and stored. It can't fix anything: a fault that's " +
         "still there comes back, sometimes only once you drive off.",
       "It reads the codes before and after, so you can see what went.",
     ],
-    fine: "Uses the clear command proven on a Discovery 2's Wabco unit, the same family as yours. " +
-      "Up to a minute while the ABS unit wakes up.",
+    fine: "Uses the clear command proven on a Discovery 2's Wabco unit. A Defender's unit is the same family, but " +
+      "it isn't confirmed on one yet. Up to a minute while the ABS unit wakes up.",
   },
   pump: {
     title: "Run the ABS pump", go: "Run pump", danger: true,
@@ -5279,9 +5376,9 @@ const ABS_JOBS = {
       "It asks the ABS unit to run its pump once, for about two seconds. Listen under the bonnet.",
       "If the pump is still running 10 seconds after this says it's done, turn the key off.",
     ],
-    fine: "The command was captured from the factory tool on a Discovery 2 with the same Wabco family. It hasn't " +
-      "been tried on a Defender, so your unit may refuse it, which changes nothing. It's only sent if the " +
-      "wheel speeds show the truck standing still.",
+    fine: "The command was captured from the factory tool on a Discovery 2's Wabco unit. It isn't confirmed on a " +
+      "Defender's unit yet, which may refuse it: that changes nothing. It's only sent if the wheel speeds show " +
+      "the vehicle standing still.",
   },
 };
 let absJob = null;   // "clear" or "pump" while its screen is open
@@ -5354,7 +5451,7 @@ function renderAbsJob(st) {
       }
     } else if (r.refused === "standstill") {
       cls = "check"; word = "Not run";
-      body = '<p class="lead">The wheel speeds didn\'t show the truck standing still, so the pump wasn\'t run.</p>' +
+      body = '<p class="lead">The wheel speeds didn\'t show the vehicle standing still, so the pump wasn\'t run.</p>' +
         '<p class="fine">Park, handbrake on, and try again. Nothing was changed.</p>';
     } else if (r.done) {
       cls = "pass"; word = "Sent";
@@ -5366,7 +5463,7 @@ function renderAbsJob(st) {
     } else {
       cls = "check"; word = "Refused";
       body = `<p class="lead">The ABS unit refused the pump run, so nothing was run.</p><p class="fine">${esc(r.refused || "")}. ` +
-        "Your Defender's unit may use a different command for the pump. A Nanocom or a garage tool can run it.</p>" + lists;
+        "This unit may use a different command for the pump. A Nanocom or a garage tool can run it.</p>" + lists;
     }
     rawWrap.hidden = false;
     raw.textContent = [["current before", r.before && r.before.current], ["stored before", r.before && r.before.logged],
@@ -5569,7 +5666,7 @@ const ARCS = {
 };
 const TILES = {
   speed: { conv: (v) => v * 0.621371, dec: 0 },
-  // Running, a charging truck reads about 13.5 to 14.4 V; under 13 V with the engine going points at
+  // Running, a charging vehicle reads about 13.5 to 14.4 V; under 13 V with the engine going points at
   // the alternator or its wiring (and low voltage upsets the ABS unit and the injector balance).
   battery: { dec: 1, warn: (v, vals) => v < 12 || notCharging(v, vals),
              label: (v, vals) => (notCharging(v, vals) ? "Not charging?" : "Battery") },
@@ -5965,11 +6062,12 @@ const ENGINE_CLEAR = {
       "some only once you drive.",
     "It reads the codes before and after, so you can see what went.",
   ],
-  fine: "The same clear the Dashboard sent on this truck, which the ECU accepted. Up to 30 seconds.",
+  fine: "The same clear discovery2-diag's Dashboard sends, which a Defender Td5's engine ECU accepted. Up to 30 seconds.",
 };
 
-// The air con fan and clutch loads are normal on this Defender (no air con), so they don't light the lamp.
-const counted = (items) => (items || []).filter((f) => f.kind !== "aircon");
+// With no air con fitted, the engine ECU always reports the air con fan and clutch drives as open
+// loads, so then (and only then) they don't light the lamp.
+const counted = (items) => (items || []).filter((f) => !(f.kind === "aircon" && vehicle.aircon === false));
 function engList(items, cls) {
   if (!items || !items.length) return "<p>None.</p>";
   return '<ul class="faults eng">' + items.map((f) => `<li class="${cls}"><span>${esc(f.text)}</span></li>`).join("") + "</ul>";
@@ -5980,11 +6078,14 @@ function engineCodes(b) {
   const cur = b.current || [], sto = b.stored || [];
   let h = `<h3>Current faults</h3>${engList(counted(cur), "")}<h3>Stored faults</h3>${engList(counted(sto), "stored")}`;
   const ac = [...new Set([...cur, ...sto].filter((f) => f.kind === "aircon").map((f) => f.text))];
-  if (ac.length) {
+  if (ac.length && vehicle.aircon === false) {
     const where = [cur.some((f) => f.kind === "aircon") && "current", sto.some((f) => f.kind === "aircon") && "stored"]
       .filter(Boolean).join(" and ");
-    h += `<p class="fine">Also set, ${where}: ${esc(ac.join(", "))}. Normal on a Defender without air con, ` +
+    h += `<p class="fine">Also set, ${where}: ${esc(ac.join(", "))}. Normal with no air con fitted, ` +
       "and they always come back, so they don't count.</p>";
+  } else if (ac.length && vehicle.aircon === null) {
+    h += '<p class="fine">No air con fitted? Then the air con faults are normal and always come back. ' +
+      "Choose Not fitted under Your vehicle, on Home, and they won't count.</p>";
   }
   if (b.unnamed && b.unnamed.length)
     h += `<p class="fine">Set bits with no name: ${esc(b.unnamed.map((f) => f.text).join("; "))}. ` +
@@ -6072,7 +6173,7 @@ function absBody(src, st) {
     if (!r) return '<p class="note">Not read yet.</p>';
     if (r.blocked && r.blocked.length) return '<p class="lead">A request that isn\'t a read was blocked before it reached the cable. Nothing was changed.</p>';
     if (!r.answered) return '<p class="lead">The ABS unit didn\'t answer. Nothing was changed.</p><p class="fine">It stops ' +
-      "answering once the truck has moved: turn the key off, then on, and try again.</p>";
+      "answering once the vehicle has moved: turn the key off, then on, and try again.</p>";
     return `<h3>Current faults</h3>${faultList(r.current)}<h3>Stored faults</h3>${faultList(r.logged)}` + more;
   }
   if (st.error || !r) return `<p class="lead">${esc(st.error || "It stopped before it finished.")}</p><p class="fine">Nothing was changed.</p>`;
@@ -6401,6 +6502,49 @@ $("#open-history").addEventListener("click", () => openHistory());
 $("#qc-report").addEventListener("click", (ev) => openHistory(ev.currentTarget.dataset.id));
 $("#fc-report").addEventListener("click", (ev) => openHistory(ev.currentTarget.dataset.id));
 
+/* ---- Your vehicle: model, air con and reg ---- */
+function setVehicle(v) {
+  if (!v) return;
+  vehicle = v;
+  const set = !!vehicle.model;
+  $("#open-vehicle").classList.toggle("unset", !set);
+  $("#veh-name").textContent = !set ? "Not set yet" :
+    modelName() + (vehicle.aircon === true ? ", air con" : vehicle.aircon === false ? ", no air con" : "");
+}
+function renderVehiclePanel() {
+  document.querySelectorAll("[data-model]").forEach((b) =>
+    b.setAttribute("aria-pressed", String(b.dataset.model === vehicle.model)));
+  document.querySelectorAll("[data-aircon]").forEach((b) =>
+    b.setAttribute("aria-pressed", String(String(vehicle.aircon) === b.dataset.aircon)));
+  const plate = $("#veh-plate");
+  plate.className = "plate" + (vehicle.reg ? "" : " none");
+  plate.textContent = vehicle.reg || "None";
+}
+function openVehicle() {
+  stopPolling();
+  $("#veh-msg").textContent = "";
+  renderVehiclePanel();
+  show("vehicle");
+}
+async function saveVehicle(change) {
+  try {
+    setVehicle(await api("/api/vehicle", "POST", change));
+    $("#veh-msg").textContent = "Saved.";
+  } catch (e) { $("#veh-msg").textContent = e.message; }
+  renderVehiclePanel();
+}
+$("#open-vehicle").addEventListener("click", openVehicle);
+$("#vehicle .veh-rows").addEventListener("click", (ev) => {
+  const m = ev.target.closest("[data-model]"), a = ev.target.closest("[data-aircon]");
+  if (m) saveVehicle({ model: m.dataset.model });
+  else if (a) saveVehicle({ aircon: a.dataset.aircon === "true" });
+});
+$("#veh-reg-btn").addEventListener("click", async () => {
+  const v = await keypad({ title: "Your reg", value: vehicle.reg || "", mode: "reg",
+                           note: "Goes on every new report, and on any saved report that has no reg yet." });
+  if (v !== null) saveVehicle({ reg: v });
+});
+
 /* ---- Storage: what the logs take up, and clearing them ---- */
 const store = { ask: null, busy: false, data: null };
 const STORE_ROWS = [
@@ -6530,7 +6674,7 @@ const INJ_LOOK = "Listen at the cylinder head, or put a long screwdriver to the 
 const BENCH_INTRO = {
   engine: "<p class=\"lead\">These switch real things on.</p><p>Each test runs once, for a few seconds, and only " +
     "if the engine ECU reads the engine as stopped. Nothing is changed in the ECU's memory.</p><p class=\"fine\">" +
-    "The commands were captured from the factory tool on a Discovery 2 Td5. They haven't been run on this Defender " +
+    "The commands were captured from the factory tool on a Discovery 2 Td5. They aren't confirmed on a Defender " +
     "yet: if the ECU refuses one, nothing happens.</p>",
   abs: "",
 };
@@ -6637,8 +6781,8 @@ function renderBleed(st) {
   note.innerHTML = st.error
     ? `<p class="lead">${esc(st.error)}</p><p>Turn the key off and on, wait a moment, and connect again.</p>`
     : lines || '<p class="fine">The power bleed and modulator bleed are the factory tool\'s commands, captured from a ' +
-      "Discovery 2's Wabco unit, the same family as yours. They haven't been run on this Defender yet: if the unit " +
-      "refuses one, nothing happens. Each only runs with all four wheels reading still.</p>";
+      "Discovery 2's Wabco unit. A Defender's unit is the same family, but they aren't confirmed on one yet: if the " +
+      "unit refuses one, nothing happens. Each only runs with all four wheels reading still.</p>";
 }
 async function benchTick() {
   if (!bench.key) return;

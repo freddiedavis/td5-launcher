@@ -1,22 +1,22 @@
-"""Decoders, checked against what the truck actually answered (CLAUDE.md, reference/truck-2026-12-12)."""
+"""Decoders, checked against what the reference Defender actually answered (CLAUDE.md, reference/defender-1999)."""
 import json
 from pathlib import Path
 
 import pytest
 
 H = bytes.fromhex
-REFERENCE = Path(__file__).resolve().parent.parent / "reference" / "truck-2026-12-12"
+REFERENCE = Path(__file__).resolve().parent.parent / "reference" / "defender-1999"
 
 
 # --- decode_wabco -------------------------------------------------------------------------
 
-def test_wabco_current_faults_on_the_truck(launcher):
+def test_wabco_current_faults_on_the_reference_defender(launcher):
     # 21 47 on 12 Dec: current 01-05, pump failure, pump sticking
     assert launcher.decode_wabco("10" + "00" * 15) == [
         {"code": "01-05", "text": "pump failure - pump sticking", "kind": "pump"}]
 
 
-def test_wabco_stored_faults_on_the_truck(launcher):
+def test_wabco_stored_faults_on_the_reference_defender(launcher):
     # 21 11 on 12 Dec: stored 01-05 and 01-07, shuttle valve switch long-term failure
     assert launcher.decode_wabco("50" + "00" * 15) == [
         {"code": "01-05", "text": "pump failure - pump sticking", "kind": "pump"},
@@ -44,31 +44,31 @@ def test_wabco_reads_only_the_16_byte_block(launcher):
 
 # --- decode_ecu_info ------------------------------------------------------------------------
 
-def truck_21_32():
+def reference_21_32():
     saved = json.loads((REFERENCE / "ecu-info.json").read_text())
     return H(saved["raw"]["21 32"])
 
 
-def test_ecu_info_from_the_truck(launcher):
-    assert launcher.decode_ecu_info({"21 32": truck_21_32()}) == {
+def test_ecu_info_from_the_reference_defender(launcher):
+    assert launcher.decode_ecu_info({"21 32": reference_21_32()}) == {
         "config_tune": "sttlp005", "fuel_tune": "sthle016", "homologation": "4143", "family": None}
 
 
 def test_ecu_info_refused_vin_means_msb(launcher):
-    info = launcher.decode_ecu_info({"21 32": truck_21_32(), "1A 87": b""})
+    info = launcher.decode_ecu_info({"21 32": reference_21_32(), "1A 87": b""})
     assert (info["family"], info["family_from"]) == ("MSB", "VIN answer")
     assert "vin" not in info
 
 
 def test_ecu_info_long_vin_means_nnn(launcher):
     vin = b"SALLDHMF7XA" + H("12 34 56") + bytes(range(1, 26))
-    info = launcher.decode_ecu_info({"21 32": truck_21_32(), "1A 87": vin})
+    info = launcher.decode_ecu_info({"21 32": reference_21_32(), "1A 87": vin})
     assert info["vin"] == "SALLDHMF7XA123456"
     assert (info["family"], info["family_from"]) == ("NNN", "VIN answer")
 
 
 def test_ecu_info_part_number_wins(launcher):
-    info = launcher.decode_ecu_info({"21 32": truck_21_32(), "1A 87": b"x" * 40,
+    info = launcher.decode_ecu_info({"21 32": reference_21_32(), "1A 87": b"x" * 40,
                                      "1A 9A": b"NNN" + H("00 01 20")})
     assert info["part_number"] == "NNN000120"
     assert (info["family"], info["family_from"]) == ("NNN", "part number")
@@ -86,8 +86,8 @@ def feed(launcher):
     return launcher.GaugeFeed()   # a fresh one, so the dropped count starts at 0
 
 
-def test_pedal_tracks_8_byte_answer_from_the_truck(feed):
-    # Fred's 1999 Defender: 61 1B 02 66 11 42 00 00 13 9D, checksum F1 (raw-td5-20261210-171333.log)
+def test_pedal_tracks_8_byte_answer_from_the_reference_defender(feed):
+    # The reference 1999 Defender: 61 1B 02 66 11 42 00 00 13 9D, checksum F1 (raw-td5-20261210-171333.log)
     out = feed._pedal_tracks("12.345 <- 0A 61 1B 02 66 11 42 00 00 13 9D F1")
     assert out == {"pedal": 0.614, "pedal2": 4.418, "pedal3": 0.0, "pedalSupply": 5.021}
 
@@ -113,7 +113,7 @@ def test_pedal_tracks_drop_impossible_readings(feed):
 
 
 # --- _manifold and _fuelling: the other raw answers openhood reads ---------------------------
-# Answers from Fred's truck, 10 Dec 2026 (reference/truck-2026-12-12/discovery2-diag-logs).
+# Answers from the reference Defender, 10 Dec 2026 (reference/defender-1999/discovery2-diag-logs).
 
 def test_manifold_with_the_key_on(feed):
     out = feed._raw_values("1.0 <- 0A 61 1C 26 9A 26 C5 00 2E 00 3B 9B")     # raw-td5-20261210-171333.log
@@ -173,7 +173,7 @@ def verdict(launcher, released, hard, light, released2):
     return launcher.brake_verdict(r)
 
 
-def test_brake_truck_passes(launcher):
+def test_brake_reference_defender_passes(launcher):
     # 12 Dec: 61 1E 03 C2 released, 03 42 pressed; the second contact sits at 1 (no cruise)
     v = verdict(launcher, "03 C2", "03 42", "03 42", "03 C2")
     assert v["status"] == "pass"

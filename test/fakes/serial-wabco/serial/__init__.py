@@ -1,4 +1,4 @@
-"""Test stand-in for pyserial: a K-line with a Wabco ABS unit that answers like Fred's Defender did
+"""Test stand-in for pyserial: a K-line with a Wabco ABS unit that answers like the reference Defender did
 on 12 Dec 2026 (real answers from the Dashboard's raw log). Echoes every write like a KKL cable.
 
 FAKE_WABCO_MODE: normal | refuse (pump run and bleeds refused) | moving (wheel speeds not still) |
@@ -6,7 +6,7 @@ FAKE_WABCO_MODE: normal | refuse (pump run and bleeds refused) | moving (wheel s
 FAKE_WABCO_STATE: json file that remembers a clear between runs.
 FAKE_SERIAL_LOG: every frame written is appended here.
 FAKE_TD5_SERIAL: path to serial-td5's __init__.py. If set, a wake-up addressed to the engine ECU
-                 (0x13) is answered by that fake's answer(), so the dev run has the whole truck.
+                 (0x13) is answered by that fake's answer(), so the dev run has the whole vehicle.
 """
 import json, os, threading, time
 

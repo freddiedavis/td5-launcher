@@ -92,12 +92,15 @@ def test_saving_never_raises(launcher, hist, monkeypatch):
     assert hist.add("engine_read", ENGINE_READ) is None
 
 
-def test_summary_leaves_out_the_air_con_codes(launcher, hist):
+@pytest.mark.parametrize("aircon,stored", [(False, 1), (True, 2), (None, 2)])
+def test_summary_leaves_out_the_air_con_codes_only_with_no_air_con(launcher, hist, aircon, stored):
+    if aircon is not None:
+        hist.set_vehicle({"aircon": aircon})
     rid = hist.add("engine_read", ENGINE_READ)
     hist.add("abs_read", ABS_READ)
     s = hist.listing()["reports"][0]
     assert s["id"] == rid and s["clock_ok"] is True
-    assert s["engine"] == {"current": 1, "stored": 1}
+    assert s["engine"] == {"current": 1, "stored": stored}
     assert s["abs"] == {"current": 0, "stored": 1}
     hist.add("abs_clear", ABS_CLEAR)
     assert hist.listing()["reports"][0]["abs"] == {"current": 0, "stored": 0}   # the state it was left in
@@ -110,7 +113,66 @@ def test_an_unset_clock_is_marked(launcher, hist, monkeypatch):
     assert "not confirmed" in launcher.report_html(hist.get(rid))
 
 
-# --- reg and mileage ---------------------------------------------------------------------------
+# --- your vehicle, reg and mileage ----------------------------------------------------------------
+
+@pytest.mark.parametrize("model,car", [("defender", "Defender"), ("discovery2", "Discovery 2"), (None, "Land Rover Td5")])
+def test_openhood_keeps_its_history_under_the_model(launcher, hist, monkeypatch, model, car):
+    monkeypatch.setattr(launcher, "openhood_exe", lambda: "/usr/bin/true")
+    monkeypatch.setattr(launcher, "find_cable", lambda: "/dev/null")
+    if model:
+        hist.set_vehicle({"model": model, "reg": "AB12 CDE"})
+    argv, _, _ = launcher.command_for("openhood")
+    assert argv[argv.index("--car") + 1] == car and "AB12" not in " ".join(argv)
+
+
+def test_vehicle_starts_unset(launcher, hist):
+    assert hist.vehicle() == {"reg": "", "model": None, "aircon": None}
+
+
+def test_vehicle_model_and_air_con_are_saved(launcher, hist):
+    hist.set_reg("AB12 CDE")
+    assert hist.set_vehicle({"model": "discovery2"}) == {"reg": "AB12 CDE", "model": "discovery2", "aircon": None}
+    assert hist.set_vehicle({"aircon": False}) == {"reg": "AB12 CDE", "model": "discovery2", "aircon": False}
+    assert hist.set_vehicle({"model": "defender", "aircon": True, "reg": "x1 abc"}) == \
+        {"reg": "X1 ABC", "model": "defender", "aircon": True}
+    assert hist.vehicle() == {"reg": "X1 ABC", "model": "defender", "aircon": True}
+
+
+@pytest.mark.parametrize("bad", [{"model": "range-rover"}, {"model": ["defender"]}, {"model": None},
+                                 {"aircon": "no"}, {"aircon": 0}, {"aircon": None},
+                                 {"model": "defender", "reg": "<script>"}])
+def test_vehicle_refuses_bad_values_and_saves_nothing(launcher, hist, bad):
+    hist.set_vehicle({"model": "discovery2", "aircon": True})
+    with pytest.raises(launcher.LaunchError):
+        hist.set_vehicle(bad)
+    assert hist.vehicle() == {"reg": "", "model": "discovery2", "aircon": True}
+
+
+def test_a_hand_edited_vehicle_file_is_tidied(launcher, hist):
+    launcher.VEHICLE_FILE.parent.mkdir(parents=True, exist_ok=True)
+    launcher.VEHICLE_FILE.write_text('{"reg": "AB12 CDE", "model": "freelander", "aircon": "yes"}')
+    assert hist.vehicle() == {"reg": "AB12 CDE", "model": None, "aircon": None}
+    launcher.VEHICLE_FILE.write_text("[1, 2]")
+    assert hist.vehicle() == {"reg": "", "model": None, "aircon": None}
+
+
+@pytest.mark.parametrize("model,name", [("defender", "Land Rover Defender Td5"),
+                                        ("discovery2", "Land Rover Discovery 2 Td5"), (None, "Land Rover Td5")])
+def test_report_names_the_model(launcher, hist, model, name):
+    if model:
+        hist.set_vehicle({"model": model})
+    page = launcher.report_html(hist.get(hist.add("engine_read", ENGINE_READ)))
+    assert name in page
+
+
+@pytest.mark.parametrize("aircon", [False, True, None])
+def test_report_greys_the_air_con_codes_only_with_no_air_con(launcher, hist, aircon):
+    if aircon is not None:
+        hist.set_vehicle({"aircon": aircon})
+    page = launcher.report_html(hist.get(hist.add("engine_read", ENGINE_READ)))
+    assert ("Normal with no air con fitted" in page) is (aircon is False)
+    assert ("<li>air conditioning fan drive</li>" in page) is (aircon is not False)
+
 
 def test_reg_is_tidied_and_checked(launcher, hist):
     assert hist.set_reg("  ab12   cde ")["reg"] == "AB12 CDE"
@@ -361,7 +423,11 @@ def post(port, path, body=None, launcher_header=True):
 
 def test_history_over_http(launcher, hist, server):
     rid = hist.add("engine_read", ENGINE_READ)
-    assert post(server, "/api/vehicle", {"reg": "ab12 cde"}) == (200, {"reg": "AB12 CDE"})
+    assert post(server, "/api/vehicle", {"reg": "ab12 cde"}) == (200, {"reg": "AB12 CDE", "model": None, "aircon": None})
+    assert post(server, "/api/vehicle", {"model": "defender", "aircon": False}) == \
+        (200, {"reg": "AB12 CDE", "model": "defender", "aircon": False})
+    assert post(server, "/api/vehicle", {"model": "freelander"})[0] == 409
+    assert json.loads(get(server, "/api/health")[1])["vehicle"]["model"] == "defender"
     status, s = post(server, f"/api/history/{rid}/edit", {"mileage": "98765"})
     assert status == 200 and s["mileage"] == 98765 and s["reg"] == "AB12 CDE"
     status, listing = get(server, "/api/history")
@@ -385,7 +451,7 @@ def test_a_bad_body_is_ignored(launcher, hist, server):
     conn = http.client.HTTPConnection("127.0.0.1", server, timeout=5)
     conn.request("POST", "/api/vehicle", body="[not json", headers={"Host": f"127.0.0.1:{server}", "X-Launcher": "1"})
     r = conn.getresponse()
-    assert r.status == 200 and json.loads(r.read()) == {"reg": ""}
+    assert r.status == 200 and json.loads(r.read()) == {"reg": "", "model": None, "aircon": None}
     conn.close()
 
 

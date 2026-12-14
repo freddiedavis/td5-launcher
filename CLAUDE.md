@@ -1,20 +1,30 @@
 # Td5 launcher
 
-A diagnostic tool for Fred's 1999 Land Rover Defender Td5. It runs on a Raspberry Pi behind the dash
-and talks to the truck through a KKL cable. It's for diagnosis, not an in-car display: reading and
-clearing fault codes and running checks come first. The owner is an experienced IT engineer (Linux,
-networking): explain car and protocol specifics, not shell basics.
+A free (GPL-3.0-or-later) diagnostic tool for the Land Rover Defender Td5 and Discovery 2 Td5. It
+runs on a Raspberry Pi with the official touchscreen and talks to the vehicle through a KKL cable.
+It's for diagnosis, not an in-car display: reading and clearing fault codes and running checks come
+first. The maintainer (freddiedavis) is an experienced IT engineer (Linux, networking): explain car
+and protocol specifics, not shell basics. It was built on, and tested against, the maintainer's
+1999 Defender: "the reference Defender" below.
 
 ## Hardware and platform
 
-- Raspberry Pi: hostname `td5-diagnostic`, user `td5`, Raspberry Pi OS Trixie 64-bit, labwc. It
-  was `MA` / `musicassistant` until Dec 2026, so the logs in `reference/` still show those names.
+- Raspberry Pi: Raspberry Pi OS Trixie 64-bit, labwc. The docs use hostname `td5-diagnostic` and
+  user `td5`, but nothing depends on them: the launcher and the setup script work out the user
+  and home directory when they run.
 - Original 7" DSI touchscreen, 800x480. Chromium kiosk with `--force-device-scale-factor=0.8`, so the
   page is **1000x600 CSS px**. Main screens must not scroll.
 - KKL 409.1 FTDI cable on the diagnostic socket. K-line (pin 7) is shared by the engine ECU (0x13,
   KWP2000, fast init, seed/key) and the Wabco ABS unit (0x29, fast init, no session or unlock).
-- The truck: early Td5 engine ECU (probably MSB), Wabco ABS with traction control, aftermarket Avital
-  immobiliser, no air con, no cruise control.
+- The reference Defender: early Td5 engine ECU (probably MSB), Wabco ABS with traction control,
+  aftermarket immobiliser, no air con, no cruise control.
+- **Your vehicle** (`~/td5-launcher/vehicle.json`, `History.vehicle()`/`set_vehicle()`, POST
+  `/api/vehicle`): the model (`MODELS`: `defender` or `discovery2`, None until chosen), air con
+  fitted (True, False, or None until chosen) and the reg. It changes wording, the report's title
+  and which faults count, never what's sent. Air con faults (`kind == "aircon"`) are left out of
+  the counts and shown in grey only when air con is False; when it's None they count, with a hint
+  to set it. openhood's `--car`, the name its own test history is kept under, follows the model
+  (`OPENHOOD_CAR`). Keep new vehicle-specific behaviour behind this setting, not hard-coded.
 
 ## Files
 
@@ -22,13 +32,14 @@ networking): explain car and protocol specifics, not shell basics.
 |---|---|
 | `launcher.py` | The whole app, deployed as one file to `~/td5-launcher/launcher.py`. Stdlib-only Python HTTP server on 127.0.0.1:8000; Chromium shows it. The page is embedded as `PAGE_TEMPLATE`. |
 | `src/page.html` | The page source (HTML, CSS, plain JS, inline SVG, embedded Fira Sans). Edit here, then run `tools/splice.py`. |
-| `td5-setup.sh` | Pi setup: touch fix, openhood, discovery2-diag update (not the first clone), backlight, shutdown button, fallback hotspot, and a read-only GitHub deploy key with the clone the launcher updates from. Not the kiosk autostart. |
-| `README.md`, `INSTALL.md` | Overview, and setting up, updating and troubleshooting the Pi. |
+| `td5-setup.sh` | Pi setup: touch fix, openhood, discovery2-diag update (not the first clone), backlight, shutdown button, fallback hotspot, and the clone the launcher updates from (public HTTPS by default; a read-only deploy key for a private fork's SSH address in `TD5_REPO`). Not the kiosk autostart. |
+| `README.md`, `INSTALL.md` | The public page (features, supported vehicles, safety, credits), and setting up, updating and troubleshooting the Pi. |
+| `LICENSE`, `LICENSES/` | GPL-3.0 for the project; the SIL OFL 1.1 for the embedded Fira Sans. New source files get the same SPDX header as `launcher.py`. |
 | `tools/splice.py` | Copies `src/page.html` into `launcher.py`. |
 | `tools/run-dev.sh` | Runs the launcher on a dev machine with fakes (see below). Never on the Pi. |
-| `test/fakes/` | Fake system tools (nmcli, vcgencmd, npm, systemctl, timedatectl, hostname), a fake openhood, and three stand-ins for pyserial: `serial-wabco` (a simulated K-line with an ABS unit that gives the truck's real answers), `serial-td5` (the same for the engine ECU; `serial-wabco` hands it the engine's frames when `FAKE_TD5_SERIAL` points at it, as `run-dev.sh` does) and `serial-silent`. |
+| `test/fakes/` | Fake system tools (nmcli, vcgencmd, npm, systemctl, timedatectl, hostname), a fake openhood, and three stand-ins for pyserial: `serial-wabco` (a simulated K-line with an ABS unit that gives the reference Defender's real answers), `serial-td5` (the same for the engine ECU; `serial-wabco` hands it the engine's frames when `FAKE_TD5_SERIAL` points at it, as `run-dev.sh` does) and `serial-silent`. |
 | `tests/` | The pytest suite (see Develop and test). `tests/harness/` is test-only and never deployed. |
-| `reference/truck-2026-12-12/` | Real data from the truck: raw K-line logs for the engine ECU and the ABS unit, the Dashboard's and openhood's logs, `ecu-info.json`, and a summary PDF. |
+| `reference/defender-1999/` | Real data from the reference Defender: raw K-line logs for the engine ECU and the ABS unit, the Dashboard's and openhood's logs and `ecu-info.json`. No VIN or reg; the username in the logs is anonymised. `reference/README.md` describes it. |
 
 ## Outside tools (not ours)
 
@@ -53,23 +64,23 @@ networking): explain car and protocol specifics, not shell basics.
 
 ## Safety rules
 
-The owner's rule: nothing may brick or change the engine ECU. **Ask before adding any new write to
-either ECU.**
+The maintainer's rule: nothing may brick or change the engine ECU. **Ask the maintainer before adding
+any new write to either ECU,** and only with exact bytes captured from a real tool, never guessed.
 
-1. **Engine ECU: reads, plus the writes the owner asked for.** Allowed reads: 81, 82, 3E, 1A, 21,
+1. **Engine ECU: reads, plus the writes the maintainer asked for.** Allowed reads: 81, 82, 3E, 1A, 21,
    20, `10 A0`, `27 01`/`27 02` (the session and unlock any Td5 read needs). The writes, all asked
-   for by the owner on 12 Dec 2026:
+   for by the maintainer on 12 Dec 2026:
    - The fault clear, `31 DD` followed by 18 `00` bytes, only in the Fault codes screen's clear
-     mode, behind a confirm. It's the same clear the Dashboard sent on the truck, and the ECU
-     answered `71 DD`.
+     mode, behind a confirm. It's the same clear the Dashboard sent on the reference Defender,
+     and the ECU answered `71 DD`.
    - Output tests, only in the Output tests bench, and only when `21 09` reads 0 rpm right before:
      fuel pump `30 A1 FF`, warning lamp `30 A2 FF`, glow plugs `30 B3 FF`, rev counter `30 B7 FF`,
      temp gauge `30 BA FF`, and the injector click `31 C2 01` to `31 C2 05`.
 
-   Never: the immobiliser routines `31 C0`/`33 C0` (the owner ruled out even the status read), the
+   Never: the immobiliser routines `31 C0`/`33 C0` (the maintainer ruled out even the status read), the
    A/C, EGR and wastegate outputs, any other routine, memory reads or writes, coding, programming
    sessions, flashing.
-2. **ABS: reads, plus the writes the owner asked for,** all on 12 Dec 2026:
+2. **ABS: reads, plus the writes the maintainer asked for,** all on 12 Dec 2026:
    - Clear codes, `14 FF FF`, behind a confirm.
    - Pump run, `31 25 08 FA`, behind a confirm, and only if 21 43 shows all four wheels still.
    - In the Bleed bench, and only with all four wheels still: power bleed start
@@ -96,7 +107,7 @@ either ECU.**
 
    Keep the guards when changing helpers. Test that blocked frames never reach the port:
    `FAKE_SERIAL_LOG` records every frame written.
-4. **discovery2-diag's Dashboard can only read.** Asked for by the owner on 12 Dec 2026. Its page
+4. **discovery2-diag's Dashboard can only read.** Asked for by the maintainer on 12 Dec 2026. Its page
    has no gate on `/command`, which can clear codes, run output tests, injector clicks, SLS
    routines, the pump, valve tests and bleeds. The launcher starts it through `DASHBOARD_GUARD`:
    the port guard with the engine ECU's reads (rule 1) and the ABS unit's reads (rule 2), then
@@ -115,7 +126,7 @@ either ECU.**
    - The Wabco unit needs about 25 to 28 s of quiet before it answers a wake-up.
 7. **Web:** bound to 127.0.0.1, with a Host header check, and POSTs need `X-Launcher: 1`.
 
-## What we know about the truck (12 Dec 2026)
+## What we know about the reference Defender (12 Dec 2026)
 
 - **Engine ECU:**
   - Map `sttlp005`, fuel tune `sthle016`, homologation 4143. Land Rover-style names, probably the
@@ -125,11 +136,12 @@ either ECU.**
   - The external air sensor isn't fitted: it reads 150 °C, raw `00 04`.
 - **Engine faults before the Dashboard cleared them:**
   - Stored: injector 4 open circuit, fuel pump drive open load, high speed crank.
-  - Air con fan and clutch open loads: normal on a Defender, and they always come back.
+  - Air con fan and clutch open loads: normal with no air con fitted, and they always come back.
   - Five Nanocom "invalid" bits.
 
   After clearing, only the air con ones (and one unnamed bit, byte 25 bit 5) came back in 20 minutes
-  of idling. The Fault codes screen lists the air con ones in grey and doesn't count them.
+  of idling. With Your vehicle set to no air con, the Fault codes screen lists them in grey and
+  doesn't count them.
 - **Injector balance, cold:** -4, -14, +9, +17, -6. Cylinder 4 is the outlier every time.
 - **ABS faults:** current 01-05, pump failure, pump sticking. Stored 01-05 and 01-07, shuttle valve
   switch long-term failure.
@@ -146,9 +158,9 @@ either ECU.**
     byte 15 isn't EGR, as discovery2-diag's map guesses, and the launcher doesn't show EGR.
   - `61 1D` byte 17 fell from 41 to 20 as the engine warmed, which fits the wastegate control.
 
-## Not yet confirmed on the truck
+## Not yet confirmed
 
-- Whether the Defender's Wabco unit accepts `14 FF FF` and `31 25 08 FA` (both proven on a Discovery 2
+- Whether a Defender's Wabco unit accepts `14 FF FF` and `31 25 08 FA` (both proven on a Discovery 2
   only), and whether `FA` makes it a timed run.
 - The engine output tests, the injector click and both bleeds: the bytes are discovery2-diag's
   captures from the factory tool on a Discovery 2 Td5 and its Wabco unit. How long each output
@@ -164,8 +176,9 @@ either ECU.**
 
 ## Conventions
 
-- UI copy: plain English, sentence case. **No em dashes anywhere, in the UI or in replies to the
-  owner:** use commas or hyphens.
+- UI copy: plain English, sentence case. Say "the vehicle", not "the truck" or "the car", and don't
+  assume a model: use Your vehicle where it matters. **No em dashes anywhere, in the UI, the docs or
+  in replies to the maintainer:** use commas or hyphens.
 - Temperatures in °C.
 
 ## Develop and test
@@ -180,8 +193,8 @@ either ECU.**
   - `ecumode`: `nnn`, `msb` or `dead`.
   - `ecunames`: the tune names to return.
   - `serial.log`: every frame written to the "cable".
-  - `engine-cleared`: made by an engine fault clear, so the next read gives the truck's codes from
-    after its clear. Delete it to bring the old codes back.
+  - `engine-cleared`: made by an engine fault clear, so the next read gives the reference
+    Defender's codes from after its clear. Delete it to bring the old codes back.
   - `rpm`: the engine speed the fake engine ECU reports (default 0). Set it above 0 to see the
     output tests refuse.
 - **After editing `src/page.html`:** run `python3 tools/splice.py`.
@@ -228,17 +241,19 @@ either ECU.**
 
 ## Deploy
 
-Full steps, rollback and troubleshooting are in `INSTALL.md`. On the Pi's hotspot (Td5-Pi) the Pi is 10.42.0.1; on home Wi-Fi it's 10.12.0.24.
+Full steps, rollback and troubleshooting are in `INSTALL.md`. On the Pi's hotspot (Td5-Pi) the Pi
+is 10.42.0.1.
 
-The Pi updates itself from GitHub: `~/td5-launcher/repo` is a clone made by `td5-setup.sh` with a
-read-only deploy key, following `main` unless switched. The Update screen (or
+The Pi updates itself from GitHub: `~/td5-launcher/repo` is a clone (made in INSTALL.md step 3, or
+by `td5-setup.sh`), following `main` unless switched. The Update screen (or
 `python3 ~/td5-launcher/launcher.py --check | --update | --rollback` over SSH) takes that branch's
 `launcher.py`, trial-runs it on a spare port (`TD5_PORT`), backs up the old one to
 `~/td5-launcher/backups` and `launcher.py.bak`, swaps it in and restarts with `os.execv`. So
-whatever is pushed to the branch the Pi follows is what it installs: splice and run the tests
-before pushing. Only `launcher.py` is taken; `td5-setup.sh` changes are run by hand.
+whatever is pushed to `main` is what every Pi following it installs: splice and run the tests
+before pushing. Only `launcher.py` is taken; `td5-setup.sh` changes are run by hand. **Never
+deploy to the maintainer's Pi without asking, and back up its `launcher.py` first.**
 
-By hand, from the owner's Mac (still works, and needed once for the first launcher with updates):
+By hand (no internet on the Pi):
 
 ```
 ssh td5@10.42.0.1 'cp ~/td5-launcher/launcher.py ~/td5-launcher/launcher.py.bak'
@@ -250,7 +265,7 @@ Logs on the Pi:
 - `~/td5-logs`: tool logs (a big one rolls over to `.log.old` when the tool next starts) and recorded drives.
 - `~/td5-logs/history`: the fault history, one JSON a report, plus PDFs. Saved by `History.add` at
   the end of the engine read and clear, the ABS check and the ABS clear (not the pump run or live view).
-- `~/td5-launcher/vehicle.json`: the reg from the History screen.
+- `~/td5-launcher/vehicle.json`: Your vehicle (model, air con, reg).
 - `~/discovery2-diag/logs`: raw K-line traffic.
 - `~/td5-launcher/ecu-info.json`: the ECU info read.
 
@@ -258,7 +273,7 @@ The Pi has no time source on its hotspot, so log timestamps can be days out.
 
 ## Open work
 
-1. **Confirm on the truck:** the pump run, the clear and both bleeds on the Defender's Wabco unit,
+1. **Confirm on a Defender and a Discovery 2:** the pump run, the clear and both bleeds on a Defender's Wabco unit,
    the engine output tests and injector clicks, the wheel order (spin a known wheel in Live view),
    the shuttle switch bit (press the brake pedal in Live view), the scales, and that the Dashboard
    still reads both units through its guard.
@@ -270,5 +285,8 @@ The Pi has no time source on its hotspot, so log timestamps can be days out.
 3. **Record** should refuse, or say so, when openhood isn't connected. Today that gives an empty CSV.
 4. **Record a drive with boost**, as diagnostic data with marks, and check the wastegate control
    and the air mass sensor voltage against boost and air mass. Then drop "unconfirmed" from the page, or the values if they're wrong.
-5. **Maybe:** shut down when the ignition goes off (CarPiHAT PRO 5 or Witty Pi 5), once the owner
-   picks the hardware.
+5. **Maybe:** shut down when the ignition goes off (CarPiHAT PRO 5 or Witty Pi 5), once the
+   maintainer picks the hardware.
+6. **A Discovery 2 read:** nothing has been run on a Discovery 2 with this launcher yet. Readings
+   from one (ECU info, a fault read, diagnostic data) would show whether its later ECUs need
+   anything different.
