@@ -147,6 +147,11 @@
       return json(200, copy(vehicle));
     }
     if (p === "/api/start/openhood") {
+      // Gauges starts openhood behind the scenes; the openhood button on Home opens it full screen.
+      const g = document.getElementById("gauges");
+      if (!g || g.hidden)
+        return refuse("On the Pi, this opens openhood full screen. The demo only has the launcher's own screens: " +
+                      "its live values are on Gauges.");
       if (gaugesFrom === null || now() - gaugesFrom > 15000) gaugesFrom = now();
       return play(p, req);
     }

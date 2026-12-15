@@ -196,6 +196,7 @@ def vehicle_set(page):
     page.click("[data-aircon='false']")
     page.wait_for_timeout(800)
     assert page.text_content("#veh-msg") == "Saved."
+    assert page.evaluate("getComputedStyle(document.querySelector('#veh-msg')).color") == "rgb(30, 132, 73)"   # --go
     assert page.get_attribute("[data-model='defender']", "aria-pressed") == "true"
     assert page.get_attribute("[data-aircon='false']", "aria-pressed") == "true"
     assert page.text_content("#veh-name") == "Defender Td5, no air con"

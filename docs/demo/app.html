@@ -315,6 +315,7 @@
   .veh-row { display:grid; grid-template-columns:1fr auto; align-items:center; gap:18px; padding:12px 16px;
              border:2px solid var(--rivet); border-radius:12px; }
   .veh-row h2 { margin:0; font-size:20px; font-weight:800; }
+  #veh-msg.saved { color:var(--go); font-weight:700; }
   .veh-row p { margin:2px 0 0; font-size:15px; line-height:1.35; color:var(--muted); }
   .veh-seg button { min-height:52px; padding:0 18px; font-size:17px; font-weight:700; }
   .veh-reg { display:flex; align-items:center; gap:10px; }
@@ -2617,10 +2618,15 @@ function openVehicle() {
   show("vehicle");
 }
 async function saveVehicle(change) {
+  const msg = $("#veh-msg");
   try {
     setVehicle(await api("/api/vehicle", "POST", change));
-    $("#veh-msg").textContent = "Saved.";
-  } catch (e) { $("#veh-msg").textContent = e.message; }
+    msg.textContent = "Saved.";
+    msg.classList.add("saved");
+  } catch (e) {
+    msg.textContent = e.message;
+    msg.classList.remove("saved");
+  }
   renderVehiclePanel();
 }
 $("#open-vehicle").addEventListener("click", openVehicle);

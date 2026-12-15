@@ -52,6 +52,18 @@ def test_every_action_settles_quickly():
             assert frames[-1][0] <= demo_build.EPISODE_CAP_MS, a["key"]
 
 
+def test_no_press_is_left_busy():
+    """A press that ends busy would spin for ever in the demo (a power bleed that never stops)."""
+    left = [a["key"] for a in recording()["actions"] if not demo_build.finished(a)]
+    assert not left, left
+    power = [a for a in recording()["actions"] if a["path"] == "/api/bench/abs/run/power_bleed"]
+    assert power, "the tour ran no power bleed"
+    for a in power:
+        last = a["frames"]["/api/bench/abs"][-1][2]
+        r = [x for x in last["results"] if x["cmd"] == "power_bleed"][-1]
+        assert r["ran"] >= 9.5 and r["stop"]["done"] and "stopped_by" not in r, r
+
+
 def test_the_landing_page_has_no_em_dashes():
     for f in (DEMO / "index.html", DOCS / "index.html", ROOT / "src" / "demo.js"):
         assert "—" not in f.read_text(), f
@@ -153,6 +165,10 @@ def test_demo_says_what_only_the_pi_can_do(demo):
     page.click("#home")
     page.click("button.quiet[data-tool='d2']")
     wait_text(page, "#message", "online demo")
+    page.click("#home")
+    page.click("button.quiet[data-tool='openhood']")      # full screen: not in the demo
+    wait_text(page, "#message", "online demo")
+    assert page.text_content("#msg-title") == "Couldn't start openhood"
     assert not page.errors and not page.leaked, (page.errors, page.leaked)
 
 

@@ -24,7 +24,8 @@ SCRIPTS = '<script src="recording.js"></script>\n<script src="demo.js"></script>
 OWN_PATHS = {"/api/gauges", "/api/history"}
 REPORT = re.compile(r"^/api/history/[0-9-]+/(report|edit|delete|pdf|usb)")
 RID = re.compile(r"^/api/history/[0-9-]+/")
-EPISODE_CAP_MS = 9000     # a job plays back in at most this long (the ABS unit's quiet wait is ~30 s)
+EPISODE_CAP_MS = 12000    # a job plays back in at most this long (the ABS unit's quiet wait is ~30 s;
+                          # a power bleed left to run, ~11 s, plays at its real speed)
 GAUGE_START_CAP_MS = 3000
 GAUGE_LOOP_MS = 40000
 GITHUB = "https://github.com/freddiedavis/td5-launcher.git"
@@ -90,6 +91,11 @@ def scrub(raw):
     return json.loads(text)
 
 
+def finished(action):
+    """Whether everything the press changed had stopped being busy by the end of its frames."""
+    return not any(isinstance(fr[-1][2], dict) and fr[-1][2].get("busy") for fr in action["frames"].values())
+
+
 def build_recording(raw):
     """raw: {"captured": epoch s, "entries": [{t0, t, method, path, req, status, body}],
     "reports": {id: html}, "vehicle": {...}, "home": the dev home, "github": the fake GitHub's
@@ -132,6 +138,12 @@ def build_recording(raw):
         actions.append({"key": action_key(post["path"], post["req"]), "path": norm_path(post["path"]),
                         "status": post["status"], "body": post["body"],
                         "frames": _scale(changed, EPISODE_CAP_MS)})
+
+    # A press the tour cut short (the next press came while it was still busy, like Stop during a
+    # power bleed) would stay busy for ever in the demo. Keep only the presses of that button that
+    # finished by themselves, where there are any.
+    done = {a["key"] for a in actions if finished(a)}
+    actions = [a for a in actions if finished(a) or a["key"] not in done]
 
     # Gauges: openhood starting, then a loop of live values while nothing is being recorded.
     g = [e for e in gets if e["path"] == "/api/gauges"]
