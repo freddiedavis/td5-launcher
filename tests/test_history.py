@@ -126,34 +126,44 @@ def test_openhood_keeps_its_history_under_the_model(launcher, hist, monkeypatch,
 
 
 def test_vehicle_starts_unset(launcher, hist):
-    assert hist.vehicle() == {"reg": "", "model": None, "aircon": None}
+    assert hist.vehicle() == {"reg": "", "model": None, "aircon": None, "revcounter": None}
+
+
+def test_vehicle_rev_counter_is_saved_on_its_own(launcher, hist):
+    hist.set_vehicle({"model": "defender", "aircon": False})
+    assert hist.set_vehicle({"revcounter": False}) == \
+        {"reg": "", "model": "defender", "aircon": False, "revcounter": False}
+    assert hist.set_vehicle({"revcounter": True})["revcounter"] is True
+    assert hist.vehicle() == {"reg": "", "model": "defender", "aircon": False, "revcounter": True}
 
 
 def test_vehicle_model_and_air_con_are_saved(launcher, hist):
     hist.set_reg("AB12 CDE")
-    assert hist.set_vehicle({"model": "discovery2"}) == {"reg": "AB12 CDE", "model": "discovery2", "aircon": None}
-    assert hist.set_vehicle({"aircon": False}) == {"reg": "AB12 CDE", "model": "discovery2", "aircon": False}
+    assert hist.set_vehicle({"model": "discovery2"}) == {"reg": "AB12 CDE", "model": "discovery2", "aircon": None, "revcounter": None}
+    assert hist.set_vehicle({"aircon": False}) == {"reg": "AB12 CDE", "model": "discovery2", "aircon": False, "revcounter": None}
     assert hist.set_vehicle({"model": "defender", "aircon": True, "reg": "x1 abc"}) == \
-        {"reg": "X1 ABC", "model": "defender", "aircon": True}
-    assert hist.vehicle() == {"reg": "X1 ABC", "model": "defender", "aircon": True}
+        {"reg": "X1 ABC", "model": "defender", "aircon": True, "revcounter": None}
+    assert hist.vehicle() == {"reg": "X1 ABC", "model": "defender", "aircon": True, "revcounter": None}
 
 
 @pytest.mark.parametrize("bad", [{"model": "range-rover"}, {"model": ["defender"]}, {"model": None},
                                  {"aircon": "no"}, {"aircon": 0}, {"aircon": None},
+                                 {"revcounter": "no"}, {"revcounter": 1}, {"revcounter": None},
+                                 {"aircon": False, "revcounter": "no"},
                                  {"model": "defender", "reg": "<script>"}])
 def test_vehicle_refuses_bad_values_and_saves_nothing(launcher, hist, bad):
     hist.set_vehicle({"model": "discovery2", "aircon": True})
     with pytest.raises(launcher.LaunchError):
         hist.set_vehicle(bad)
-    assert hist.vehicle() == {"reg": "", "model": "discovery2", "aircon": True}
+    assert hist.vehicle() == {"reg": "", "model": "discovery2", "aircon": True, "revcounter": None}
 
 
 def test_a_hand_edited_vehicle_file_is_tidied(launcher, hist):
     launcher.VEHICLE_FILE.parent.mkdir(parents=True, exist_ok=True)
-    launcher.VEHICLE_FILE.write_text('{"reg": "AB12 CDE", "model": "freelander", "aircon": "yes"}')
-    assert hist.vehicle() == {"reg": "AB12 CDE", "model": None, "aircon": None}
+    launcher.VEHICLE_FILE.write_text('{"reg": "AB12 CDE", "model": "freelander", "aircon": "yes", "revcounter": 0}')
+    assert hist.vehicle() == {"reg": "AB12 CDE", "model": None, "aircon": None, "revcounter": None}
     launcher.VEHICLE_FILE.write_text("[1, 2]")
-    assert hist.vehicle() == {"reg": "", "model": None, "aircon": None}
+    assert hist.vehicle() == {"reg": "", "model": None, "aircon": None, "revcounter": None}
 
 
 @pytest.mark.parametrize("model,name", [("defender", "Land Rover Defender Td5"),
@@ -423,9 +433,9 @@ def post(port, path, body=None, launcher_header=True):
 
 def test_history_over_http(launcher, hist, server):
     rid = hist.add("engine_read", ENGINE_READ)
-    assert post(server, "/api/vehicle", {"reg": "ab12 cde"}) == (200, {"reg": "AB12 CDE", "model": None, "aircon": None})
+    assert post(server, "/api/vehicle", {"reg": "ab12 cde"}) == (200, {"reg": "AB12 CDE", "model": None, "aircon": None, "revcounter": None})
     assert post(server, "/api/vehicle", {"model": "defender", "aircon": False}) == \
-        (200, {"reg": "AB12 CDE", "model": "defender", "aircon": False})
+        (200, {"reg": "AB12 CDE", "model": "defender", "aircon": False, "revcounter": None})
     assert post(server, "/api/vehicle", {"model": "freelander"})[0] == 409
     assert json.loads(get(server, "/api/health")[1])["vehicle"]["model"] == "defender"
     status, s = post(server, f"/api/history/{rid}/edit", {"mileage": "98765"})
@@ -451,7 +461,7 @@ def test_a_bad_body_is_ignored(launcher, hist, server):
     conn = http.client.HTTPConnection("127.0.0.1", server, timeout=5)
     conn.request("POST", "/api/vehicle", body="[not json", headers={"Host": f"127.0.0.1:{server}", "X-Launcher": "1"})
     r = conn.getresponse()
-    assert r.status == 200 and json.loads(r.read()) == {"reg": "", "model": None, "aircon": None}
+    assert r.status == 200 and json.loads(r.read()) == {"reg": "", "model": None, "aircon": None, "revcounter": None}
     conn.close()
 
 

@@ -17,11 +17,13 @@ and protocol specifics, not shell basics. It was built on, and tested against, t
 - KKL 409.1 FTDI cable on the diagnostic socket. K-line (pin 7) is shared by the engine ECU (0x13,
   KWP2000, fast init, seed/key) and the Wabco ABS unit (0x29, fast init, no session or unlock).
 - The reference Defender: early Td5 engine ECU (probably MSB), Wabco ABS with traction control,
-  aftermarket immobiliser, no air con, no cruise control.
+  aftermarket immobiliser, no air con, no cruise control, no rev counter.
 - **Your vehicle** (`~/td5-launcher/vehicle.json`, `History.vehicle()`/`set_vehicle()`, POST
-  `/api/vehicle`): the model (`MODELS`: `defender` or `discovery2`, None until chosen), air con
-  fitted (True, False, or None until chosen) and the reg. It changes wording, the report's title
-  and which faults count, never what's sent. Air con faults (`kind == "aircon"`) are left out of
+  `/api/vehicle`): the model (`MODELS`: `defender` or `discovery2`, None until chosen), whether
+  air con and a rev counter are fitted (`FITTED`: True, False, or None until chosen) and the reg.
+  It changes wording, the report's title, which faults count and which output tests show, never
+  what's sent. With the rev counter False, Output tests leaves out `rev_counter` (the page only:
+  the backend still accepts it). Air con faults (`kind == "aircon"`) are left out of
   the counts and shown in grey only when air con is False; when it's None they count, with a hint
   to set it. openhood's `--car`, the name its own test history is kept under, follows the model
   (`OPENHOOD_CAR`). Keep new vehicle-specific behaviour behind this setting, not hard-coded.
@@ -39,7 +41,7 @@ and protocol specifics, not shell basics. It was built on, and tested against, t
 | `tools/run-dev.sh` | Runs the launcher on a dev machine with fakes (see below). Never on the Pi. |
 | `test/fakes/` | Fake system tools (nmcli, vcgencmd, npm, systemctl, timedatectl, hostname), a fake openhood, and three stand-ins for pyserial: `serial-wabco` (a simulated K-line with an ABS unit that gives the reference Defender's real answers), `serial-td5` (the same for the engine ECU; `serial-wabco` hands it the engine's frames when `FAKE_TD5_SERIAL` points at it, as `run-dev.sh` does) and `serial-silent`. |
 | `tests/` | The pytest suite (see Develop and test). `tests/harness/` is test-only and never deployed. |
-| `docs/demo/` | The online demo on GitHub Pages (Pages serves `docs/` from `main`). `app.html` is the page plus `demo.js` (from `src/demo.js`), which answers every `/api` call in the browser from `recording.js`: a recording of the dev launcher, on the simulated vehicle, driven through every screen by `tests/record_demo.py` (`tools/record-demo.sh`). Pressing a button replays what the launcher answered to the same press, sped up to 9 s at most; Your vehicle, brightness, the history list and Record with Mark are kept by `demo.js` itself; power off, the Dashboard and installing say it's a demo. `tools/demo_build.py` builds both files and scrubs the recording's temporary paths. |
+| `docs/demo/` | The online demo on GitHub Pages (Pages serves `docs/` from `main`). `app.html` is the page plus `demo.js` (from `src/demo.js`), which answers every `/api` call in the browser from `recording.js`: a recording of the dev launcher, on the simulated vehicle, driven through every screen by `tests/record_demo.py` (`tools/record-demo.sh`). Pressing a button replays what the launcher answered to the same press, sped up to 12 s at most (only presses that finished by themselves are kept, so a press cut short by Stop never spins for ever); Your vehicle, brightness, the history list and Record with Mark are kept by `demo.js` itself; power off, the Dashboard and installing say it's a demo. `tools/demo_build.py` builds both files and scrubs the recording's temporary paths. |
 | `reference/defender-1999/` | Real data from the reference Defender: raw K-line logs for the engine ECU and the ABS unit, the Dashboard's and openhood's logs and `ecu-info.json`. No VIN or reg; the username in the logs is anonymised. `reference/README.md` describes it. |
 
 ## Outside tools (not ours)

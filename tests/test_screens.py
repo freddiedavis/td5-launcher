@@ -196,10 +196,11 @@ def vehicle_set(page):
     page.click("[data-aircon='false']")
     page.wait_for_timeout(800)
     assert page.text_content("#veh-msg") == "Saved."
+    assert page.evaluate("getComputedStyle(document.querySelector('#veh-msg')).color") == "rgb(30, 132, 73)"   # --go
     assert page.get_attribute("[data-model='defender']", "aria-pressed") == "true"
     assert page.get_attribute("[data-aircon='false']", "aria-pressed") == "true"
     assert page.text_content("#veh-name") == "Defender Td5, no air con"
-    assert api(page, "/api/health")["vehicle"] == {"reg": "", "model": "defender", "aircon": False}
+    assert api(page, "/api/health")["vehicle"] == {"reg": "", "model": "defender", "aircon": False, "revcounter": None}
 
 
 def network(page): go_home(page); page.click("#open-net")
@@ -519,6 +520,42 @@ def test_report_button_opens_the_saved_report(page):
     page.wait_for_timeout(1200)
     assert page.get_attribute(f"[data-hist='{rid}']", "aria-current") == "true"
     assert page.get_attribute("#hist-frame", "src").startswith(f"/api/history/{rid}/report")
+
+
+def test_rev_counter_sweep_follows_your_vehicle(page):
+    """Not fitted: Home says so and Output tests leaves the sweep out. Fitted: it's back."""
+    vfile = HOME["dir"] / "td5-launcher" / "vehicle.json"
+    saved = json.loads(vfile.read_text()) if vfile.exists() else {}
+    try:
+        go_home(page)
+        page.click("#open-vehicle")
+        page.wait_for_timeout(500)
+        for fitted in (False, True):
+            page.click(f"[data-revcounter='{str(fitted).lower()}']")
+            page.wait_for_timeout(800)
+            assert page.text_content("#veh-msg") == "Saved."
+            assert page.get_attribute(f"[data-revcounter='{str(fitted).lower()}']", "aria-pressed") == "true"
+            assert page.get_attribute(f"[data-revcounter='{str(not fitted).lower()}']", "aria-pressed") == "false"
+            assert api(page, "/api/health")["vehicle"]["revcounter"] is fitted
+            assert ("no rev counter" in page.text_content("#veh-name")) is not fitted
+        page.click("[data-revcounter='false']")
+        page.wait_for_timeout(800)
+        outputs_start(page)
+        page.wait_for_timeout(1000)
+        shown = page.eval_on_selector_all("#ot-tests [data-ot]", "els => els.map((e) => e.dataset.ot)")
+        assert shown == ["fuel_pump", "glow_plugs", "mil_lamp", "temp_gauge"]
+        go_home(page)
+        page.click("#open-vehicle")
+        page.wait_for_timeout(500)
+        page.click("[data-revcounter='true']")
+        page.wait_for_timeout(800)
+        outputs_start(page)
+        page.wait_for_timeout(1000)
+        assert page.is_visible("#ot-tests [data-ot='rev_counter']")
+    finally:
+        vfile.write_text(json.dumps(saved))
+        page.reload()
+        page.wait_for_timeout(1000)
 
 
 def test_air_con_faults_follow_your_vehicle(page):

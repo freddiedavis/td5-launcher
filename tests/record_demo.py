@@ -152,6 +152,16 @@ def outputs_tour(page):
     page.wait_for_timeout(1500)
 
 
+def bleed_tour(page):
+    """A power bleed left to run: the launcher stops the pump by itself at 10 s. (The screen tests
+    press Stop sooner, and the demo only keeps a press that finishes by itself.)"""
+    page.click("[data-bl='power_bleed']")
+    ts.wait_api(page, "/api/bench/abs", lambda st: st["busy"] == "power_bleed")
+    ts.wait_api(page, "/api/bench/abs", lambda st: not st["busy"] and
+                any(r["cmd"] == "power_bleed" and r["ran"] >= 9.5 for r in st["results"]), timeout=30)
+    page.wait_for_timeout(1500)
+
+
 def gauges_tour(page):
     ts.go_home(page)
     page.click("#gauges-nav")
@@ -198,6 +208,7 @@ def test_record_the_demo(rec_page):
     outputs_tour(page)
     ts.bleed_running(page)
     ts.bleed_done(page)
+    bleed_tour(page)
     gauges_tour(page)
     ts.network(page)
     page.wait_for_timeout(1500)
