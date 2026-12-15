@@ -67,7 +67,7 @@
   }
 
   // ---- what the demo keeps itself: your vehicle, brightness, the history list, gauges and Record
-  const vehicle = Object.assign({ reg: "", model: null, aircon: null }, copy(R.vehicle) || {});
+  const vehicle = Object.assign({ reg: "", model: null, aircon: null, revcounter: null }, copy(R.vehicle) || {});
   let brightness = 100;
   const history = copy(R.history);
   let gaugesFrom = null, rec = null, lastRec = null, recordedLast = null;
@@ -134,6 +134,8 @@
     if (p === "/api/vehicle") {
       if ("model" in req && !(req.model in MODELS)) return json(409, { error: "Choose a Defender Td5 or a Discovery 2 Td5." });
       if ("aircon" in req && typeof req.aircon !== "boolean") return json(409, { error: "Air con is either fitted or not." });
+      if ("revcounter" in req && typeof req.revcounter !== "boolean")
+        return json(409, { error: "The rev counter is either fitted or not." });
       if ("reg" in req) {
         const reg = String(req.reg || "").toUpperCase().split(/\s+/).filter(Boolean).join(" ");
         if (reg.length > 10 || !/^[A-Z0-9 ]*$/.test(reg)) return json(409, { error: "A reg is up to 10 letters, numbers and spaces." });
@@ -141,6 +143,7 @@
       }
       if ("model" in req) vehicle.model = req.model;
       if ("aircon" in req) vehicle.aircon = req.aircon;
+      if ("revcounter" in req) vehicle.revcounter = req.revcounter;
       return json(200, copy(vehicle));
     }
     if (p === "/api/start/openhood") {

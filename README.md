@@ -40,9 +40,10 @@ If you try it on a vehicle and something works, or doesn't, please say so in an 
 Home has Quick check, Fault codes and History first, then a column for each unit: **Engine ECU**
 and **ABS**.
 
-- **Your vehicle:** the model (Defender Td5 or Discovery 2 Td5), whether air con is fitted, and
-  the reg for the reports. Without air con, the engine ECU always reports the air con fan and
-  clutch drives as faults; choose **Not fitted** and those show in grey and don't count.
+- **Your vehicle:** the model (Defender Td5 or Discovery 2 Td5), whether air con and a rev counter
+  are fitted, and the reg for the reports. Without air con, the engine ECU always reports the air
+  con fan and clutch drives as faults; choose **Not fitted** and those show in grey and don't
+  count. With no rev counter, Output tests leaves out the rev counter sweep.
 - **Quick check:** both units' fault codes, the battery (charged, or charging with the engine
   running) and the coolant, read in one go and shown on one page. Read-only.
 - **Fault codes:** reads the engine ECU's and the ABS unit's faults side by side, current and
@@ -102,7 +103,7 @@ flash Raspberry Pi OS, clone [discovery2-diag](https://github.com/Leijoma/discov
 `launcher.py` and `td5-setup.sh` across, run the setup script, add the kiosk autostart and
 reboot. After that, the Pi updates itself from this repo's `main` branch from its Update screen.
 
-Once it's running, open **Your vehicle** on Home and set the model and air con first.
+Once it's running, open **Your vehicle** on Home and set the model, air con and rev counter first.
 
 ## Safety
 

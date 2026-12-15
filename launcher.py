@@ -3197,9 +3197,11 @@ BENCHES = {
 
 HISTORY_DIR = LOG_DIR / "history"
 VEHICLE_FILE = APP_DIR / "vehicle.json"
-# The vehicle the launcher is fitted to. The model and whether air con is fitted change the hints,
-# the wording and which faults count, never what's sent to either ECU.
+# The vehicle the launcher is fitted to. The model and what's fitted change the hints, the wording,
+# which faults count and which output tests show, never what's sent to either ECU.
 MODELS = {"defender": "Defender Td5", "discovery2": "Discovery 2 Td5"}
+# Fitted or not, under Your vehicle: True, False, or None until set.
+FITTED = {"aircon": "Air con", "revcounter": "The rev counter"}
 
 
 # The name openhood keeps its test history under, for each model.
@@ -3528,27 +3530,29 @@ class History:
 
     # --- the vehicle ---
     def vehicle(self):
-        """The reg, the model (None until chosen) and air con (None until set)."""
+        """The reg, the model (None until chosen), and whether air con and a rev counter are fitted
+        (None until set)."""
         try:
             v = json.loads(VEHICLE_FILE.read_text())
         except (OSError, ValueError):
             v = {}
         v = v if isinstance(v, dict) else {}
         return {"reg": v.get("reg") or "", "model": v.get("model") if v.get("model") in MODELS else None,
-                "aircon": v["aircon"] if isinstance(v.get("aircon"), bool) else None}
+                **{k: v[k] if isinstance(v.get(k), bool) else None for k in FITTED}}
 
     def set_vehicle(self, data):
-        """Change any of the reg, the model and air con, leaving the others as they are."""
+        """Change any of the reg, the model, air con and the rev counter, leaving the others as they are."""
         with self.lock:
             v = self.vehicle()
             if "model" in data:
                 if not isinstance(data["model"], str) or data["model"] not in MODELS:
                     raise LaunchError("Choose a Defender Td5 or a Discovery 2 Td5.")
                 v["model"] = data["model"]
-            if "aircon" in data:
-                if not isinstance(data["aircon"], bool):
-                    raise LaunchError("Air con is either fitted or not.")
-                v["aircon"] = data["aircon"]
+            for k, what in FITTED.items():
+                if k in data:
+                    if not isinstance(data[k], bool):
+                        raise LaunchError(f"{what} is either fitted or not.")
+                    v[k] = data[k]
             if "reg" in data:
                 clean_reg(data["reg"])      # refuse a bad reg before saving anything
             write_json(VEHICLE_FILE, v)
@@ -4763,7 +4767,7 @@ PAGE_TEMPLATE = r"""<!doctype html>
     </div>
     <div class="veh-rows">
       <div class="veh-row">
-        <div><h2>Model</h2><p>Both have the same Td5 engine ECU and a Wabco ABS unit. The hints and the reports follow it.</p></div>
+        <div><h2>Model</h2><p>Both have the same engine ECU and ABS unit. The hints and reports follow it.</p></div>
         <div class="seg veh-seg" role="group" aria-label="Model">
           <button type="button" data-model="defender" aria-pressed="false">Defender Td5</button>
           <button type="button" data-model="discovery2" aria-pressed="false">Discovery 2 Td5</button>
@@ -4778,13 +4782,21 @@ PAGE_TEMPLATE = r"""<!doctype html>
         </div>
       </div>
       <div class="veh-row">
+        <div><h2>Rev counter</h2><p>Some Defenders have none. Choose Not fitted and Output tests leaves out the
+          rev counter sweep.</p></div>
+        <div class="seg veh-seg" role="group" aria-label="Rev counter">
+          <button type="button" data-revcounter="true" aria-pressed="false">Fitted</button>
+          <button type="button" data-revcounter="false" aria-pressed="false">Not fitted</button>
+        </div>
+      </div>
+      <div class="veh-row">
         <div><h2>Reg</h2><p>Goes on every fault report. Optional.</p></div>
         <div class="veh-reg"><span class="plate none" id="veh-plate">None</span>
           <button type="button" class="btn" id="veh-reg-btn">Change</button></div>
       </div>
     </div>
-    <p class="note">These change the hints, the wording and which faults count. They never change what's sent to the
-      engine ECU or the ABS unit.</p>
+    <p class="note">These change the hints, the wording, which faults count and which tests show, never what's sent
+      to the engine ECU or the ABS unit.</p>
     <p class="note" id="veh-msg" role="status"></p>
   </section>
 
@@ -4877,7 +4889,7 @@ let ohPage = false;  // openhood's own page was opened (All values, Other tools)
 let runId = null;   // the launcher's: a new one means it restarted (an update), so reload
 let liveOn = false;  // the live ABS view has a session open on the Pi
 // The vehicle set under Your vehicle: it changes the hints and wording, never what's sent.
-let vehicle = { reg: "", model: null, aircon: null };
+let vehicle = { reg: "", model: null, aircon: null, revcounter: null };
 const MODEL_NAMES = { defender: "Defender Td5", discovery2: "Discovery 2 Td5" };
 const modelName = () => MODEL_NAMES[vehicle.model] || "Td5";
 
@@ -6502,20 +6514,22 @@ $("#open-history").addEventListener("click", () => openHistory());
 $("#qc-report").addEventListener("click", (ev) => openHistory(ev.currentTarget.dataset.id));
 $("#fc-report").addEventListener("click", (ev) => openHistory(ev.currentTarget.dataset.id));
 
-/* ---- Your vehicle: model, air con and reg ---- */
+/* ---- Your vehicle: model, air con, rev counter and reg ---- */
 function setVehicle(v) {
   if (!v) return;
   vehicle = v;
   const set = !!vehicle.model;
   $("#open-vehicle").classList.toggle("unset", !set);
   $("#veh-name").textContent = !set ? "Not set yet" :
-    modelName() + (vehicle.aircon === true ? ", air con" : vehicle.aircon === false ? ", no air con" : "");
+    modelName() + (vehicle.aircon === true ? ", air con" : vehicle.aircon === false ? ", no air con" : "") +
+    (vehicle.revcounter === false ? ", no rev counter" : "");
 }
 function renderVehiclePanel() {
   document.querySelectorAll("[data-model]").forEach((b) =>
     b.setAttribute("aria-pressed", String(b.dataset.model === vehicle.model)));
-  document.querySelectorAll("[data-aircon]").forEach((b) =>
-    b.setAttribute("aria-pressed", String(String(vehicle.aircon) === b.dataset.aircon)));
+  for (const k of ["aircon", "revcounter"])
+    document.querySelectorAll(`[data-${k}]`).forEach((b) =>
+      b.setAttribute("aria-pressed", String(String(vehicle[k]) === b.dataset[k])));
   const plate = $("#veh-plate");
   plate.className = "plate" + (vehicle.reg ? "" : " none");
   plate.textContent = vehicle.reg || "None";
@@ -6535,9 +6549,11 @@ async function saveVehicle(change) {
 }
 $("#open-vehicle").addEventListener("click", openVehicle);
 $("#vehicle .veh-rows").addEventListener("click", (ev) => {
-  const m = ev.target.closest("[data-model]"), a = ev.target.closest("[data-aircon]");
+  const m = ev.target.closest("[data-model]"), a = ev.target.closest("[data-aircon]"),
+        r = ev.target.closest("[data-revcounter]");
   if (m) saveVehicle({ model: m.dataset.model });
   else if (a) saveVehicle({ aircon: a.dataset.aircon === "true" });
+  else if (r) saveVehicle({ revcounter: r.dataset.revcounter === "true" });
 });
 $("#veh-reg-btn").addEventListener("click", async () => {
   const v = await keypad({ title: "Your reg", value: vehicle.reg || "", mode: "reg",
@@ -6720,7 +6736,8 @@ function renderOutputs(st) {
       `<b>${esc(name)}</b>${small ? "" : `<span>${esc(st.busy === cmd ? "Running…" : line)}</span>`}` +
       (small ? `<span>${esc(st.busy === cmd ? "Clicking" : r ? (r.done ? "Clicked" : "Not run") : "")}</span>` : "") + "</button>";
   };
-  $("#ot-tests").innerHTML = OUTPUT_TESTS.map((t) => btn(t.cmd, t.name)).join("");
+  $("#ot-tests").innerHTML = OUTPUT_TESTS.filter((t) => t.cmd !== "rev_counter" || vehicle.revcounter !== false)
+    .map((t) => btn(t.cmd, t.name)).join("");
   $("#ot-inj").innerHTML = [1, 2, 3, 4, 5].map((n) => btn(`injector_${n}`, `Cyl ${n}`, true)).join("");
   const note = $("#ot-note");
   note.classList.toggle("warn", !!st.error);

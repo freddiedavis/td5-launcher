@@ -17,11 +17,13 @@ and protocol specifics, not shell basics. It was built on, and tested against, t
 - KKL 409.1 FTDI cable on the diagnostic socket. K-line (pin 7) is shared by the engine ECU (0x13,
   KWP2000, fast init, seed/key) and the Wabco ABS unit (0x29, fast init, no session or unlock).
 - The reference Defender: early Td5 engine ECU (probably MSB), Wabco ABS with traction control,
-  aftermarket immobiliser, no air con, no cruise control.
+  aftermarket immobiliser, no air con, no cruise control, no rev counter.
 - **Your vehicle** (`~/td5-launcher/vehicle.json`, `History.vehicle()`/`set_vehicle()`, POST
-  `/api/vehicle`): the model (`MODELS`: `defender` or `discovery2`, None until chosen), air con
-  fitted (True, False, or None until chosen) and the reg. It changes wording, the report's title
-  and which faults count, never what's sent. Air con faults (`kind == "aircon"`) are left out of
+  `/api/vehicle`): the model (`MODELS`: `defender` or `discovery2`, None until chosen), whether
+  air con and a rev counter are fitted (`FITTED`: True, False, or None until chosen) and the reg.
+  It changes wording, the report's title, which faults count and which output tests show, never
+  what's sent. With the rev counter False, Output tests leaves out `rev_counter` (the page only:
+  the backend still accepts it). Air con faults (`kind == "aircon"`) are left out of
   the counts and shown in grey only when air con is False; when it's None they count, with a hint
   to set it. openhood's `--car`, the name its own test history is kept under, follows the model
   (`OPENHOOD_CAR`). Keep new vehicle-specific behaviour behind this setting, not hard-coded.
