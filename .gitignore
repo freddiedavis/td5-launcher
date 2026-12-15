@@ -6,3 +6,4 @@ test/bl/
 test/screens/
 __pycache__/
 .pytest_cache/
+test/demo-raw.json

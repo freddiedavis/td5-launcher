@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Td5 launcher demo</title>
+<meta name="description" content="Try the Td5 launcher, a free touch-screen diagnostic tool for the Land Rover Defender Td5 and Discovery 2 Td5, in your browser.">
+<style>
+  :root { --alloy:#e8ece7; --rivet:#b5beb4; --bronze:#2d3e33; --muted:#56615a; --amber:#f0a020;
+          --amber-wash:#fff0d6; --amber-ink:#8a4b00; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--alloy); color:var(--bronze);
+         font:16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  .wrap { max-width:1060px; margin:0 auto; padding:20px 16px 32px; }
+  h1 { margin:0; font-size:26px; line-height:1.2; }
+  .lead { margin:6px 0 14px; color:var(--muted); max-width:760px; }
+  .lead a, footer a { color:var(--bronze); font-weight:700; }
+  .notice { display:inline-block; margin:0 0 14px; padding:6px 12px; border-radius:8px;
+            background:var(--amber-wash); color:var(--amber-ink); border:2px solid var(--amber); font-weight:600; }
+  .bezel { position:relative; width:100%; max-width:1028px; padding:14px; border-radius:22px;
+           background:#16201a; box-shadow:0 8px 28px rgba(0,0,0,.25); }
+  .screen { position:relative; width:100%; overflow:hidden; border-radius:6px; background:#fff; }
+  .screen iframe { position:absolute; top:0; left:0; width:1000px; height:600px; border:0; transform-origin:0 0; }
+  .tips { display:grid; grid-template-columns:repeat(auto-fit, minmax(240px, 1fr)); gap:12px; margin:18px 0 0; padding:0;
+          list-style:none; }
+  .tips li { padding:12px 14px; background:#fff; border:2px solid var(--rivet); border-radius:12px; }
+  .tips b { display:block; }
+  .row { display:flex; flex-wrap:wrap; gap:10px; align-items:center; margin:14px 0 0; }
+  .btn { display:inline-block; padding:9px 16px; border-radius:10px; border:2px solid var(--bronze);
+         background:#fff; color:var(--bronze); font:inherit; font-weight:700; text-decoration:none; cursor:pointer; }
+  .btn.primary { background:var(--bronze); color:#fff; }
+  footer { margin-top:22px; font-size:14px; color:var(--muted); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Td5 launcher, online demo</h1>
+  <p class="lead">A free touch-screen diagnostic tool for the Land Rover Defender Td5 and Discovery 2 Td5,
+    on a Raspberry Pi with a KKL cable. This is the real launcher's screens, at the size of the Pi's 7"
+    touchscreen, answering from a recording of a simulated 1999 Defender.
+    <a href="https://github.com/freddiedavis/td5-launcher">Get it on GitHub</a>.</p>
+  <p class="notice">Demo only: nothing here talks to a vehicle, and nothing you press is sent anywhere.</p>
+
+  <div class="bezel"><div class="screen" id="screen">
+    <iframe id="app" src="app.html" title="Td5 launcher demo, 1000 by 600 pixels"></iframe>
+  </div></div>
+
+  <div class="row">
+    <button type="button" class="btn" id="restart">Start again</button>
+    <a class="btn primary" href="https://github.com/freddiedavis/td5-launcher#install">How to install it</a>
+  </div>
+
+  <ul class="tips">
+    <li><b>Start with Quick check</b>Both units' fault codes, the battery and the coolant in one go.</li>
+    <li><b>Then Fault codes</b>Read and clear the engine ECU and the ABS unit, and see what came back.</li>
+    <li><b>Gauges</b>Live engine data, the engine check page, and Record with Mark.</li>
+    <li><b>History</b>Every read is saved as a report, with a PDF and a copy to a USB stick on the Pi.</li>
+  </ul>
+
+  <footer>
+    <p>Jobs run faster here than in the vehicle: the ABS unit alone needs about 30 seconds of quiet on
+      the line before it answers. A few things only the Pi can do (power off, discovery2-diag's Dashboard,
+      installing an update) say so instead.</p>
+    <p>Free software under the GNU GPL, version 3 or later, with no warranty. Land Rover, Defender and
+      Discovery are trademarks of Jaguar Land Rover Limited; this project isn't affiliated with it.</p>
+  </footer>
+</div>
+<script>
+  const screen = document.getElementById("screen"), app = document.getElementById("app");
+  function fit() {
+    const k = Math.min(1, screen.clientWidth / 1000);
+    app.style.transform = `scale(${k})`;
+    screen.style.height = `${600 * k}px`;
+  }
+  addEventListener("resize", fit);
+  fit();
+  document.getElementById("restart").addEventListener("click", () => { app.src = "app.html"; });
+</script>
+</body>
+</html>
