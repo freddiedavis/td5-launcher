@@ -1,6 +1,6 @@
 #!/bin/sh
 # Run the launcher on a dev machine with fake system tools, a fake openhood and a simulated
-# Wabco ABS unit and Td5 engine ECU built from Fred's truck's real answers. Never use this on the Pi.
+# Wabco ABS unit and Td5 engine ECU built from the reference Defender's real answers. Never use this on the Pi.
 #   tools/run-dev.sh [normal|refuse|moving|wiggle|silent]     then open http://127.0.0.1:8000/
 set -e
 ROOT=$(cd "$(dirname "$0")/.." && pwd)

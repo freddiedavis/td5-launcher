@@ -286,7 +286,7 @@ def dash_connected(module):
 def press(module, action, timeout=90):
     """Press one button while the module's session is up. A Defender's Wabco refuses the ride height
     read the Dashboard polls (21 54: no SLS), so its ABS view drops the link every few seconds and
-    reconnects, as it did on the truck on 10 Dec; a press in between only gets "not connected"."""
+    reconnects, as it did on the reference Defender on 10 Dec; a press in between only gets "not connected"."""
     end = time.monotonic() + timeout
     while True:
         wait_until(lambda: dash_connected(module), 90, f"the Dashboard's {module} session")
@@ -334,7 +334,7 @@ def check_ecu_info(run):
     assert raw.get("1A 87") == b""         # refused: not an NNN
 
 
-# The truck's fault block before the clears (raw-td5-20261210-171657.log) and after them.
+# The reference Defender's fault block before the clears (raw-td5-20261210-171657.log) and after them.
 ENGINE_BEFORE = {"inj. 4 open circuit", "fuel pump drive open load", "high speed crank",
                  "air conditioning fan drive open load", "air conditioning clutch open load"}
 ENGINE_AFTER = {"air conditioning fan drive open load", "air conditioning clutch open load"}
@@ -668,3 +668,4 @@ def test_openhood_is_only_asked_for_reads(launcher, tmp_path, monkeypatch, free_
     assert requests == ["21 1E", "21 32", "1A 87", "1A 9A"]
     assert all(engine_allows(H(r)) for r in requests)
     assert watch[1] == "watch" and watch[watch.index("--profile") + 1] == "land-rover-td5"
+    assert watch[watch.index("--car") + 1] in ("Land Rover Td5", "Defender", "Discovery 2")

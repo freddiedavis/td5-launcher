@@ -6,6 +6,7 @@ Starts launcher.py with the fakes, like tools/run-dev.sh but in a temporary home
 test/screens/. Needs Playwright for Python: pip install playwright && playwright install chromium.
 TD5_CHROMIUM can point at a Chromium binary to use instead of Playwright's own.
 """
+import json
 import os
 import shutil
 import socket
@@ -56,7 +57,7 @@ def dev_launcher(tmp_path_factory, d2_copy):
     (home / ".local/bin/openhood").symlink_to(FAKES / "bin" / "openhood")
     shutil.copytree(d2_copy("serial-wabco"), home / "discovery2-diag")
     os.remove(home / "discovery2-diag" / "src" / "sitecustomize.py")      # no attacks here
-    shutil.copy(ROOT / "reference" / "truck-2026-12-12" / "ecu-info.json", home / "td5-launcher")
+    shutil.copy(ROOT / "reference" / "defender-1999" / "ecu-info.json", home / "td5-launcher")
     # The Update screen: a stand-in for GitHub with newer launchers than the one installed.
     gh = FakeGitHub(tmp_path_factory.mktemp("github"), home / "td5-launcher")
     base = (ROOT / "launcher.py").read_bytes()
@@ -141,6 +142,7 @@ def wait_api(page, path, done, timeout=120):
 
 
 def go_home(page):
+    page.keyboard.press("Escape")   # closes a picker or the keypad left open by the screen before
     page.click("#home")
     page.wait_for_timeout(500)
 
@@ -149,6 +151,57 @@ def go_home(page):
 def home(page): go_home(page)
 def gauges_driving(page): page.click("#gauges-nav"); page.wait_for_timeout(4000)
 def gauges_check(page): page.click("#gauges-nav"); page.click("[data-gpage='check']"); page.wait_for_timeout(2500)
+def record_ready(page):
+    page.wait_for_selector("#g-rec:not([disabled])", timeout=30000)
+
+
+def recording(page):
+    """Recording diagnostic data, whichever screen ran before, with no picker left open."""
+    page.keyboard.press("Escape")
+    if not api(page, "/api/gauges").get("recording"):
+        gauges_record_choose(page)
+        page.click("#rp-diag")
+        page.wait_for_timeout(2500)
+
+
+def gauges_record_choose(page):
+    page.keyboard.press("Escape")
+    gauges_check(page)
+    record_ready(page)
+    page.click("#g-rec")
+def gauges_recording_diag(page): recording(page)
+def gauges_mark(page): recording(page); page.click("#g-mark")
+
+
+def gauges_marked(page):
+    gauges_mark(page)
+    page.click("#mp-keys [data-i='1']")
+    page.wait_for_timeout(300)
+
+
+def gauges_diag_saved(page):
+    recording(page)
+    page.click("#g-rec")
+    page.wait_for_selector("#msg-title")
+
+
+def vehicle_unset(page): go_home(page); page.click("#open-vehicle"); page.wait_for_timeout(500)
+
+
+def vehicle_set(page):
+    vehicle_unset(page)
+    assert page.text_content("#veh-name") == "Not set yet"
+    page.click("[data-model='defender']")
+    page.wait_for_timeout(500)
+    page.click("[data-aircon='false']")
+    page.wait_for_timeout(800)
+    assert page.text_content("#veh-msg") == "Saved."
+    assert page.get_attribute("[data-model='defender']", "aria-pressed") == "true"
+    assert page.get_attribute("[data-aircon='false']", "aria-pressed") == "true"
+    assert page.text_content("#veh-name") == "Defender Td5, no air con"
+    assert api(page, "/api/health")["vehicle"] == {"reg": "", "model": "defender", "aircon": False}
+
+
 def network(page): go_home(page); page.click("#open-net")
 def brake(page): go_home(page); page.click("#open-brake")
 def abs_start(page): go_home(page); page.click("#open-abs")
@@ -337,8 +390,12 @@ def updates_installed(page):
     assert st["ok"] and st["installed"]["subject"].startswith("Test: a third version"), st["log"]
 
 
-SCREENS = [("home", home, True), ("gauges-driving", gauges_driving, True),
-           ("gauges-engine-check", gauges_check, True), ("network", network, False),
+SCREENS = [("home", home, True), ("vehicle", vehicle_unset, True), ("vehicle-set", vehicle_set, True),
+           ("gauges-driving", gauges_driving, True),
+           ("gauges-engine-check", gauges_check, True), ("gauges-record-choose", gauges_record_choose, True),
+           ("gauges-recording-diag", gauges_recording_diag, True), ("gauges-mark", gauges_mark, True),
+           ("gauges-marked", gauges_marked, True), ("gauges-diag-saved", gauges_diag_saved, False),
+           ("network", network, False),
            ("brake", brake, False), ("abs", abs_start, False), ("abs-result", abs_result, False),
            ("abs-live", abs_live, False), ("abs-clear-confirm", clear_confirm, False),
            ("abs-pump-confirm", pump_confirm, False), ("abs-pump-result", pump_result, False),
@@ -397,6 +454,7 @@ BACK_TRIPS = [
     (["#open-quick", "[data-qc='ecu']"], "ecu", "quick"), (["#open-faults", "#gauges-nav"], "gauges", "faults"),
     (["#open-history"], "history", "chooser"), (["#open-history", "#open-storage"], "storage", "history"),
     (["#open-quick", "#qc-report"], "history", "quick"), (["#open-faults", "#fc-report"], "history", "faults"),
+    (["#open-vehicle"], "vehicle", "chooser"),
 ]
 
 
@@ -419,6 +477,38 @@ def test_back_walks_back_out(page):
     assert [press_back(page) for _ in range(3)] == ["abs", "quick", "chooser"]
 
 
+def test_diagnostic_recording_keeps_every_line_and_the_marks(page):
+    if api(page, "/api/gauges").get("recording"):
+        api(page, "/api/gauges/record/stop", "POST")
+    go_home(page)
+    gauges_record_choose(page)
+    assert "for testing" in page.inner_text("#rp-diag").lower()
+    page.click("#rp-diag")
+    page.wait_for_timeout(3000)
+    assert page.inner_text("#g-rec").endswith("Diagnostic data")
+    page.click("#g-mark")
+    page.click("#mp-keys [data-i='0']")
+    page.wait_for_timeout(1500)
+    assert page.inner_text("#g-mark") == "Marked 1"
+    page.click("#g-mark")
+    assert page.inner_text("#mp-last").startswith("Last mark: 1, Idle, at 0:0")
+    page.click("#mp-cancel")
+    page.click("#g-rec")
+    page.wait_for_timeout(800)
+    assert page.inner_text("#msg-title") == "Diagnostic data saved"
+    assert "for testing" in page.inner_text("#msg-text") and "Copy to USB" in page.inner_text("#msg-text")
+    assert page.inner_text("#msg-log").endswith("* ~/Downloads/")
+    logs = HOME["dir"] / "td5-logs"
+    diag = max(logs.glob("drive-*-diagnostic.txt"))
+    text = diag.read_text()
+    assert text.startswith("# Td5 diagnostic data, for testing\n") and "Engine ECU: map sttlp005" in text
+    assert " -> 82 13 F1 21 1B C2\n" in text and " 61 1C " in text and " MARK 1 Idle\n" in text
+    assert text.index("# Record pressed") < text.index(" MARK 1 Idle")
+    rows = (logs / diag.name.replace("-diagnostic.txt", ".csv")).read_text().splitlines()
+    assert rows[0].endswith(",mark") and sum(r.endswith(",1 Idle") for r in rows) == 1
+    assert not page.errors
+
+
 def test_report_button_opens_the_saved_report(page):
     go_home(page)
     page.click("#open-quick")
@@ -429,3 +519,29 @@ def test_report_button_opens_the_saved_report(page):
     page.wait_for_timeout(1200)
     assert page.get_attribute(f"[data-hist='{rid}']", "aria-current") == "true"
     assert page.get_attribute("#hist-frame", "src").startswith(f"/api/history/{rid}/report")
+
+
+def test_air_con_faults_follow_your_vehicle(page):
+    """Not set: the air con faults count, with a hint. Fitted: they count. Not fitted: grey, and not counted."""
+    vfile = HOME["dir"] / "td5-launcher" / "vehicle.json"
+    saved = json.loads(vfile.read_text()) if vfile.exists() else {}
+    try:
+        for aircon, grey, hint in ((None, False, True), (True, False, False), (False, True, False)):
+            v = {k: x for k, x in saved.items() if k != "aircon"}
+            if aircon is not None:
+                v["aircon"] = aircon
+            vfile.write_text(json.dumps(v))
+            page.reload()
+            page.wait_for_timeout(1500)
+            faults_start(page)
+            page.wait_for_timeout(1500)
+            if "air conditioning" not in page.inner_text("#faults"):
+                faults_engine_read(page)
+            text = page.inner_text("#faults")
+            lists = text.split("Also set")[0].split("No air con fitted?")[0]
+            assert ("Normal with no air con fitted" in text) is grey, text
+            assert ("No air con fitted?" in text) is hint, text
+            assert ("air conditioning" in lists) is not grey, text
+    finally:
+        vfile.write_text(json.dumps(saved))
+        page.reload()

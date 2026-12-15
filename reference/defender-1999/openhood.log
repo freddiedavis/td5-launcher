@@ -1,5 +1,5 @@
 
-=== 2026-12-10 17:14:09  /home/musicassistant/.local/bin/openhood watch --profile land-rover-td5 --port /dev/ttyUSB0 --adapter kkl --no-open --car Defender
+=== 2026-12-10 17:14:09  /home/pi/.local/bin/openhood watch --profile land-rover-td5 --port /dev/ttyUSB0 --adapter kkl --no-open --car Defender
 Live view: http://127.0.0.1:4848/watch/
 No answer (The engine ECU still has the last session open. Wait 15 seconds and connect again.). Trying again in 5 s.
 No answer (The engine ECU still has the last session open. Wait 15 seconds and connect again.). Trying again in 5 s.
@@ -8,7 +8,7 @@ No answer (The engine ECU still has the last session open. Wait 15 seconds and c
 No answer (The engine ECU still has the last session open. Wait 15 seconds and connect again.). Trying again in 5 s.
 Stopping…
 
-=== 2026-12-10 17:14:49  /home/musicassistant/.local/bin/openhood watch --profile land-rover-td5 --port /dev/ttyUSB0 --adapter kkl --no-open --car Defender
+=== 2026-12-10 17:14:49  /home/pi/.local/bin/openhood watch --profile land-rover-td5 --port /dev/ttyUSB0 --adapter kkl --no-open --car Defender
 Live view: http://127.0.0.1:4848/watch/
 Connected. Reading until you press Ctrl+C. Openhood's test runs from the live view.
 Lost the car (Bad checksum in 06 61 10 AA 35 DA A5 0B). Trying again in 5 s.
@@ -21,7 +21,7 @@ No answer (The cable sent nothing back, not even what Openhood sent. Check that 
 No answer (The engine ECU still has the last session open. Wait 15 seconds and connect again.). Trying again in 5 s.
 Stopping…
 
-=== 2026-12-10 17:16:24  /home/musicassistant/.local/bin/openhood watch --profile land-rover-td5 --port /dev/ttyUSB0 --adapter kkl --no-open --car Defender
+=== 2026-12-10 17:16:24  /home/pi/.local/bin/openhood watch --profile land-rover-td5 --port /dev/ttyUSB0 --adapter kkl --no-open --car Defender
 Live view: http://127.0.0.1:4848/watch/
 No answer (The engine ECU still has the last session open. Wait 15 seconds and connect again.). Trying again in 5 s.
 No answer (The engine ECU still has the last session open. Wait 15 seconds and connect again.). Trying again in 5 s.
@@ -30,19 +30,19 @@ No answer (The engine ECU still has the last session open. Wait 15 seconds and c
 No answer (The engine ECU still has the last session open. Wait 15 seconds and connect again.). Trying again in 5 s.
 Stopping…
 
-=== 2026-12-10 17:18:08  /home/musicassistant/.local/bin/openhood watch --profile land-rover-td5 --port /dev/ttyUSB0 --adapter kkl --no-open --car Defender
+=== 2026-12-10 17:18:08  /home/pi/.local/bin/openhood watch --profile land-rover-td5 --port /dev/ttyUSB0 --adapter kkl --no-open --car Defender
 
-=== 2026-12-10 17:19:17  /home/musicassistant/.local/bin/openhood watch --profile land-rover-td5 --port /dev/ttyUSB0 --adapter kkl --no-open --car Defender
+=== 2026-12-10 17:19:17  /home/pi/.local/bin/openhood watch --profile land-rover-td5 --port /dev/ttyUSB0 --adapter kkl --no-open --car Defender
 Live view: http://127.0.0.1:4848/watch/
 No answer (The engine ECU still has the last session open. Wait 15 seconds and connect again.). Trying again in 5 s.
 Stopping…
 
-=== 2026-12-10 17:23:45  /home/musicassistant/.local/bin/openhood watch --profile land-rover-td5 --port /dev/ttyUSB0 --adapter kkl --no-open --car Defender
+=== 2026-12-10 17:23:45  /home/pi/.local/bin/openhood watch --profile land-rover-td5 --port /dev/ttyUSB0 --adapter kkl --no-open --car Defender
 Live view: http://127.0.0.1:4848/watch/
 No answer (The engine ECU still has the last session open. Wait 15 seconds and connect again.). Trying again in 5 s.
 Stopping…
 
-=== 2026-12-10 17:23:54  /home/musicassistant/.local/bin/openhood watch --profile land-rover-td5 --port /dev/ttyUSB0 --adapter kkl --no-open --car Defender
+=== 2026-12-10 17:23:54  /home/pi/.local/bin/openhood watch --profile land-rover-td5 --port /dev/ttyUSB0 --adapter kkl --no-open --car Defender
 Live view: http://127.0.0.1:4848/watch/
 No answer (The engine ECU still has the last session open. Wait 15 seconds and connect again.). Trying again in 5 s.
 No answer (The engine ECU still has the last session open. Wait 15 seconds and connect again.). Trying again in 5 s.
@@ -62,7 +62,7 @@ No answer (The engine ECU still has the last session open. Wait 15 seconds and c
 Stopping…
 No answer (The engine ECU still has the last session open. Wait 15 seconds and connect again.). Trying again in 5 s.
 
-=== 2026-12-10 17:27:47  /home/musicassistant/.local/bin/openhood watch --profile land-rover-td5 --port /dev/ttyUSB0 --adapter kkl --no-open --car Defender
+=== 2026-12-10 17:27:47  /home/pi/.local/bin/openhood watch --profile land-rover-td5 --port /dev/ttyUSB0 --adapter kkl --no-open --car Defender
 Live view: http://127.0.0.1:4848/watch/
 No answer (The engine ECU still has the last session open. Wait 15 seconds and connect again.). Trying again in 5 s.
 No answer (The engine ECU still has the last session open. Wait 15 seconds and connect again.). Trying again in 5 s.
@@ -82,11 +82,11 @@ No answer (The engine ECU still has the last session open. Wait 15 seconds and c
 No answer (The engine ECU still has the last session open. Wait 15 seconds and connect again.). Trying again in 5 s.
 Stopping…
 
-=== 2026-12-10 17:32:36  /home/musicassistant/.local/bin/openhood watch --profile land-rover-td5 --port /dev/ttyUSB0 --adapter kkl --no-open --car Defender
+=== 2026-12-10 17:32:36  /home/pi/.local/bin/openhood watch --profile land-rover-td5 --port /dev/ttyUSB0 --adapter kkl --no-open --car Defender
 Live view: http://127.0.0.1:4848/watch/
 Connected. Reading until you press Ctrl+C. Openhood's test runs from the live view.
 
-=== 2026-12-10 17:39:27  /home/musicassistant/.local/bin/openhood watch --profile land-rover-td5 --port /dev/ttyUSB0 --adapter kkl --no-open --car Defender
+=== 2026-12-10 17:39:27  /home/pi/.local/bin/openhood watch --profile land-rover-td5 --port /dev/ttyUSB0 --adapter kkl --no-open --car Defender
 Live view: http://127.0.0.1:4848/watch/
 No answer (The engine ECU still has the last session open. Wait 15 seconds and connect again.). Trying again in 5 s.
 No answer (The engine ECU still has the last session open. Wait 15 seconds and connect again.). Trying again in 5 s.

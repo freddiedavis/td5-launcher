@@ -1,8 +1,8 @@
 
 === 2026-12-10 16:59:48  /usr/bin/python3 tools/dashboard.py --serial auto --host 127.0.0.1 --raw-log
-Raw TX/RX log → /home/musicassistant/discovery2-diag/logs/raw-<module>-<time>.log
+Raw TX/RX log → /home/pi/discovery2-diag/logs/raw-<module>-<time>.log
 Docs: 23 in the Docs tab
-Captures → /home/musicassistant/discovery2-diag/logs/labeled_captures.jsonl
+Captures → /home/pi/discovery2-diag/logs/labeled_captures.jsonl
 Dashboard: http://localhost:8080   (modules: motor, slabs, v8 · active: motor · mode: live)
 Live port: auto  (switch mock/live in the UI)
 Ctrl-C to quit.
@@ -11,9 +11,9 @@ Ctrl-C to quit.
 2026-12-10 17:00:04 [motor/live] establish: opening the cable
 
 === 2026-12-10 17:02:49  /usr/bin/python3 tools/dashboard.py --serial auto --host 127.0.0.1 --raw-log
-Raw TX/RX log → /home/musicassistant/discovery2-diag/logs/raw-<module>-<time>.log
+Raw TX/RX log → /home/pi/discovery2-diag/logs/raw-<module>-<time>.log
 Docs: 23 in the Docs tab
-Captures → /home/musicassistant/discovery2-diag/logs/labeled_captures.jsonl
+Captures → /home/pi/discovery2-diag/logs/labeled_captures.jsonl
 Dashboard: http://localhost:8080   (modules: motor, slabs, v8 · active: motor · mode: live)
 Live port: auto  (switch mock/live in the UI)
 Ctrl-C to quit.
@@ -22,9 +22,9 @@ Ctrl-C to quit.
 2026-12-10 17:02:49 [motor/live] establish: opening the cable
 
 === 2026-12-10 17:13:45  /usr/bin/python3 tools/dashboard.py --serial auto --host 127.0.0.1 --raw-log
-Raw TX/RX log → /home/musicassistant/discovery2-diag/logs/raw-<module>-<time>.log
+Raw TX/RX log → /home/pi/discovery2-diag/logs/raw-<module>-<time>.log
 Docs: 23 in the Docs tab
-Captures → /home/musicassistant/discovery2-diag/logs/labeled_captures.jsonl
+Captures → /home/pi/discovery2-diag/logs/labeled_captures.jsonl
 Dashboard: http://localhost:8080   (modules: motor, slabs, v8 · active: motor · mode: live)
 Live port: auto  (switch mock/live in the UI)
 Ctrl-C to quit.
@@ -33,9 +33,9 @@ Ctrl-C to quit.
 2026-12-10 17:13:46 [motor/live] establish: opening the cable
 
 === 2026-12-10 17:13:33  /usr/bin/python3 tools/dashboard.py --serial auto --host 127.0.0.1 --raw-log
-Raw TX/RX log → /home/musicassistant/discovery2-diag/logs/raw-<module>-<time>.log
+Raw TX/RX log → /home/pi/discovery2-diag/logs/raw-<module>-<time>.log
 Docs: 23 in the Docs tab
-Captures → /home/musicassistant/discovery2-diag/logs/labeled_captures.jsonl
+Captures → /home/pi/discovery2-diag/logs/labeled_captures.jsonl
 Dashboard: http://localhost:8080   (modules: motor, slabs, v8 · active: motor · mode: live)
 Live port: auto  (switch mock/live in the UI)
 Ctrl-C to quit.
@@ -57,9 +57,9 @@ Ctrl-C to quit.
 2026-12-10 17:14:06 [motor/live] CONNECTED — 33 signals, 12 fault codes
 
 === 2026-12-10 17:16:56  /usr/bin/python3 tools/dashboard.py --serial auto --host 127.0.0.1 --raw-log
-Raw TX/RX log → /home/musicassistant/discovery2-diag/logs/raw-<module>-<time>.log
+Raw TX/RX log → /home/pi/discovery2-diag/logs/raw-<module>-<time>.log
 Docs: 23 in the Docs tab
-Captures → /home/musicassistant/discovery2-diag/logs/labeled_captures.jsonl
+Captures → /home/pi/discovery2-diag/logs/labeled_captures.jsonl
 Dashboard: http://localhost:8080   (modules: motor, slabs, v8 · active: motor · mode: live)
 Live port: auto  (switch mock/live in the UI)
 Ctrl-C to quit.
@@ -72,9 +72,9 @@ Ctrl-C to quit.
 2026-12-10 17:17:05 [motor/live] CONNECTED — 34 signals, 11 fault codes
 
 === 2026-12-10 17:18:09  /usr/bin/python3 tools/dashboard.py --serial auto --host 127.0.0.1 --raw-log
-Raw TX/RX log → /home/musicassistant/discovery2-diag/logs/raw-<module>-<time>.log
+Raw TX/RX log → /home/pi/discovery2-diag/logs/raw-<module>-<time>.log
 Docs: 23 in the Docs tab
-Captures → /home/musicassistant/discovery2-diag/logs/labeled_captures.jsonl
+Captures → /home/pi/discovery2-diag/logs/labeled_captures.jsonl
 Dashboard: http://localhost:8080   (modules: motor, slabs, v8 · active: motor · mode: live)
 Live port: auto  (switch mock/live in the UI)
 Ctrl-C to quit.
@@ -87,9 +87,9 @@ Ctrl-C to quit.
 2026-12-10 17:18:17 [motor/live] CONNECTED — 34 signals, 5 fault codes
 
 === 2026-12-10 17:19:23  /usr/bin/python3 tools/dashboard.py --serial auto --host 127.0.0.1 --raw-log
-Raw TX/RX log → /home/musicassistant/discovery2-diag/logs/raw-<module>-<time>.log
+Raw TX/RX log → /home/pi/discovery2-diag/logs/raw-<module>-<time>.log
 Docs: 23 in the Docs tab
-Captures → /home/musicassistant/discovery2-diag/logs/labeled_captures.jsonl
+Captures → /home/pi/discovery2-diag/logs/labeled_captures.jsonl
 Dashboard: http://localhost:8080   (modules: motor, slabs, v8 · active: motor · mode: live)
 Live port: auto  (switch mock/live in the UI)
 Ctrl-C to quit.
@@ -102,9 +102,9 @@ Ctrl-C to quit.
 2026-12-10 17:19:32 [motor/live] CONNECTED — 34 signals, 5 fault codes
 
 === 2026-12-10 17:23:30  /usr/bin/python3 tools/dashboard.py --serial auto --host 127.0.0.1 --raw-log
-Raw TX/RX log → /home/musicassistant/discovery2-diag/logs/raw-<module>-<time>.log
+Raw TX/RX log → /home/pi/discovery2-diag/logs/raw-<module>-<time>.log
 Docs: 23 in the Docs tab
-Captures → /home/musicassistant/discovery2-diag/logs/labeled_captures.jsonl
+Captures → /home/pi/discovery2-diag/logs/labeled_captures.jsonl
 Dashboard: http://localhost:8080   (modules: motor, slabs, v8 · active: motor · mode: live)
 Live port: auto  (switch mock/live in the UI)
 Ctrl-C to quit.
@@ -117,9 +117,9 @@ Ctrl-C to quit.
 2026-12-10 17:23:38 [motor/live] CONNECTED — 34 signals, 5 fault codes
 
 === 2026-12-10 17:25:15  /usr/bin/python3 tools/dashboard.py --serial auto --host 127.0.0.1 --raw-log
-Raw TX/RX log → /home/musicassistant/discovery2-diag/logs/raw-<module>-<time>.log
+Raw TX/RX log → /home/pi/discovery2-diag/logs/raw-<module>-<time>.log
 Docs: 23 in the Docs tab
-Captures → /home/musicassistant/discovery2-diag/logs/labeled_captures.jsonl
+Captures → /home/pi/discovery2-diag/logs/labeled_captures.jsonl
 Dashboard: http://localhost:8080   (modules: motor, slabs, v8 · active: motor · mode: live)
 Live port: auto  (switch mock/live in the UI)
 Ctrl-C to quit.
@@ -132,9 +132,9 @@ Ctrl-C to quit.
 2026-12-10 17:25:23 [motor/live] CONNECTED — 34 signals, 5 fault codes
 
 === 2026-12-10 17:29:07  /usr/bin/python3 tools/dashboard.py --serial auto --host 127.0.0.1 --raw-log
-Raw TX/RX log → /home/musicassistant/discovery2-diag/logs/raw-<module>-<time>.log
+Raw TX/RX log → /home/pi/discovery2-diag/logs/raw-<module>-<time>.log
 Docs: 23 in the Docs tab
-Captures → /home/musicassistant/discovery2-diag/logs/labeled_captures.jsonl
+Captures → /home/pi/discovery2-diag/logs/labeled_captures.jsonl
 Dashboard: http://localhost:8080   (modules: motor, slabs, v8 · active: motor · mode: live)
 Live port: auto  (switch mock/live in the UI)
 Ctrl-C to quit.
@@ -386,9 +386,9 @@ Ctrl-C to quit.
 2026-12-10 17:32:33 [slabs/live] CONNECTED — 0 signals, 0 fault codes
 
 === 2026-12-10 17:38:20  /usr/bin/python3 tools/dashboard.py --serial auto --host 127.0.0.1 --raw-log
-Raw TX/RX log → /home/musicassistant/discovery2-diag/logs/raw-<module>-<time>.log
+Raw TX/RX log → /home/pi/discovery2-diag/logs/raw-<module>-<time>.log
 Docs: 23 in the Docs tab
-Captures → /home/musicassistant/discovery2-diag/logs/labeled_captures.jsonl
+Captures → /home/pi/discovery2-diag/logs/labeled_captures.jsonl
 Dashboard: http://localhost:8080   (modules: motor, slabs, v8 · active: motor · mode: live)
 Live port: auto  (switch mock/live in the UI)
 Ctrl-C to quit.

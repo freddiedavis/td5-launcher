@@ -54,7 +54,7 @@ def manifold_frame(v):
     kpa = v["ambientKpa"] + v["boost"] * 100
     return frame([0x61, 0x1C] + word(kpa * 100) + word(kpa * 100) + word(v["maf"] * 10) + word(1000 + v["maf"] * 4))
 def fuelling_frame(v):
-    # 61 1D, 18 data bytes laid out like Fred's truck's: injected fuel at 6 and again at 14,
+    # 61 1D, 18 data bytes laid out like the reference Defender's: injected fuel at 6 and again at 14,
     # the wastegate control at 17
     fuel = word(v["fuel"] * 100)
     return frame([0x61, 0x1D, 0xFE, 0x0C, 0x11, 0x4E, 0x18, 0x53] + fuel + [0x06, 0x5F, 0x0C, 0x94, 0x0B, 0x45] +

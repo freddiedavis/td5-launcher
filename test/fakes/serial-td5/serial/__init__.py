@@ -1,15 +1,15 @@
-"""Test stand-in for pyserial: a K-line with the Td5 engine ECU (0x13) on it, answering like Fred's
-Defender did on 10 Dec 2026 (raw-td5-20261210-171333.log and ecu-info.json). Echoes every write
+"""Test stand-in for pyserial: a K-line with the Td5 engine ECU (0x13) on it, answering like the
+reference Defender did on 10 Dec 2026 (raw-td5-20261210-171333.log and ecu-info.json). Echoes every write
 like a KKL cable. Used by the guard tests, so the engine helpers get a real session and unlock.
 
 TD5_TEST_STATE/pedal: the 21 1E answer (default 03 C2, foot off).
 TD5_TEST_STATE/engine-cleared: made by a fault clear (31 DD), so 21 3B gives the after-clear block.
 TD5_TEST_STATE/rpm: engine speed for 21 09 (default 0, engine stopped).
 Output tests (30 xx FF) and injector clicks (31 C2 0n) are acknowledged; the glow plugs and fuel
-pump pull the battery voltage (21 10) down for a few seconds, as they would on the truck.
+pump pull the battery voltage (21 10) down for a few seconds, as they would in the vehicle.
 FAKE_SERIAL_LOG: every write is appended here as one line of hex.
 
-answer(payload) is the ECU on its own, for other fakes to use (serial-wabco plays the whole truck
+answer(payload) is the ECU on its own, for other fakes to use (serial-wabco plays the whole vehicle
 with it in the dev run).
 """
 import os
@@ -26,7 +26,7 @@ STATE = os.environ.get("TD5_TEST_STATE")
 
 H = bytes.fromhex
 ANSWERS = {
-    "81": H("c1578f"),                     # 03 C1 57 8F AA on the truck
+    "81": H("c1578f"),                     # 03 C1 57 8F AA on the reference Defender
     "82": H("c2"),
     "10 a0": H("50"),                      # 01 50 51
     "27 01": H("67014196"),  # seed 41 96
@@ -40,7 +40,7 @@ ANSWERS = {
 FAULTS_BEFORE = H("00 00 00 00 00 00 00 00 00 13 00 00 00 11 02 40 00 00 00 00 02 00 00 80 00 20 00 00 00 00 08 00 00 00 00")
 FAULTS_AFTER = H("00 00 00 00 00 00 00 00 00 11 00 00 00 11 00 00 00 00 00 00 00 00 00 00 00 20 00 00 00 00 00 00 00 00 00")
 CLEAR = H("31dd") + bytes(18)
-TEMPS = H("611a0b310c940aad0eee10880004 0ae40df9".replace(" ", ""))   # 21 1A on the truck, cold
+TEMPS = H("611a0b310c940aad0eee10880004 0ae40df9".replace(" ", ""))   # 21 1A on the reference Defender, cold
 LOADS = {0xB3: (1.1, 5.0), 0xA1: (0.3, 3.0)}     # output: (volts it pulls, for how long)
 _load = [0.0, 0.0]                               # volts pulled, until when
 
