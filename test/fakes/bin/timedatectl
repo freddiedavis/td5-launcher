@@ -1,2 +1,3 @@
 #!/bin/sh
-echo no
+# NTPSynchronized: no, unless $TD5_TEST_STATE/ntp says otherwise (the demo recording says yes)
+cat "${TD5_TEST_STATE:-/nonexistent}/ntp" 2>/dev/null || echo no

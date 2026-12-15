@@ -5,6 +5,10 @@ the lines of a Nanocom. It runs on a Raspberry Pi with the official 7" touchscre
 vehicle through a cheap KKL USB cable on the diagnostic socket. It reads and clears fault codes,
 runs output tests and the ABS bleed, shows live engine data and keeps a history of every read.
 
+**[Try the demo in your browser](https://freddiedavis.github.io/td5-launcher/demo/)**: the real
+screens, answering from a recording of a simulated Defender. Nothing to install, and nothing is
+sent anywhere.
+
 ![Home screen](docs/screens/home.png)
 
 *Screenshots are from a dev run against the simulated vehicle in `test/fakes`.*
@@ -205,6 +209,11 @@ a checkout. The suite takes about 7 minutes.
 - **Screens** (`tests/test_screens.py`): Playwright at 1000x600 over every screen, checking nothing
   scrolls or overflows where it mustn't. Skipped if Playwright isn't installed. Screenshots go to
   `test/screens/`.
+- **The online demo** (`docs/demo`, `tests/test_demo.py`): the page with `src/demo.js`, which
+  answers every `/api` call in the browser from `docs/demo/recording.js`. `tools/splice.py` keeps
+  the demo's copy of the page up to date. When the launcher's answers change shape, record it again
+  with `tools/record-demo.sh` (about 5 minutes: it drives the dev launcher through every screen).
+  GitHub Pages serves `docs/` from `main`.
 
 Pull requests are welcome. Keep `launcher.py` a single stdlib-only file, keep the guards, and
 don't add a new write to either unit without the exact bytes from a real capture and a test in
@@ -221,6 +230,7 @@ don't add a new write to either unit without the exact bytes from a real capture
 | `test/fakes/` | Fake system tools, a fake openhood and simulated K-lines. |
 | `tests/` | The pytest suite. `tests/harness/` is test-only. |
 | `reference/defender-1999/` | Real logs and readings from a 1999 Defender Td5. See its README. |
+| `docs/demo/` | The online demo, served by GitHub Pages. `docs/screens/` holds the README's screenshots. |
 | `CLAUDE.md` | Hardware, safety rules and exact bytes, what's known, open work. |
 
 ## Licence and credits

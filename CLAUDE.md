@@ -35,10 +35,11 @@ and protocol specifics, not shell basics. It was built on, and tested against, t
 | `td5-setup.sh` | Pi setup: touch fix, openhood, discovery2-diag update (not the first clone), backlight, shutdown button, fallback hotspot, and the clone the launcher updates from (public HTTPS by default; a read-only deploy key for a private fork's SSH address in `TD5_REPO`). Not the kiosk autostart. |
 | `README.md`, `INSTALL.md` | The public page (features, supported vehicles, safety, credits), and setting up, updating and troubleshooting the Pi. |
 | `LICENSE`, `LICENSES/` | GPL-3.0 for the project; the SIL OFL 1.1 for the embedded Fira Sans. New source files get the same SPDX header as `launcher.py`. |
-| `tools/splice.py` | Copies `src/page.html` into `launcher.py`. |
+| `tools/splice.py` | Copies `src/page.html` into `launcher.py`, and refreshes the online demo's copy of the page. |
 | `tools/run-dev.sh` | Runs the launcher on a dev machine with fakes (see below). Never on the Pi. |
 | `test/fakes/` | Fake system tools (nmcli, vcgencmd, npm, systemctl, timedatectl, hostname), a fake openhood, and three stand-ins for pyserial: `serial-wabco` (a simulated K-line with an ABS unit that gives the reference Defender's real answers), `serial-td5` (the same for the engine ECU; `serial-wabco` hands it the engine's frames when `FAKE_TD5_SERIAL` points at it, as `run-dev.sh` does) and `serial-silent`. |
 | `tests/` | The pytest suite (see Develop and test). `tests/harness/` is test-only and never deployed. |
+| `docs/demo/` | The online demo on GitHub Pages (Pages serves `docs/` from `main`). `app.html` is the page plus `demo.js` (from `src/demo.js`), which answers every `/api` call in the browser from `recording.js`: a recording of the dev launcher, on the simulated vehicle, driven through every screen by `tests/record_demo.py` (`tools/record-demo.sh`). Pressing a button replays what the launcher answered to the same press, sped up to 9 s at most; Your vehicle, brightness, the history list and Record with Mark are kept by `demo.js` itself; power off, the Dashboard and installing say it's a demo. `tools/demo_build.py` builds both files and scrubs the recording's temporary paths. |
 | `reference/defender-1999/` | Real data from the reference Defender: raw K-line logs for the engine ECU and the ABS unit, the Dashboard's and openhood's logs and `ecu-info.json`. No VIN or reg; the username in the logs is anonymised. `reference/README.md` describes it. |
 
 ## Outside tools (not ours)
@@ -197,7 +198,10 @@ any new write to either ECU,** and only with exact bytes captured from a real to
     Defender's codes from after its clear. Delete it to bring the old codes back.
   - `rpm`: the engine speed the fake engine ECU reports (default 0). Set it above 0 to see the
     output tests refuse.
-- **After editing `src/page.html`:** run `python3 tools/splice.py`.
+- **After editing `src/page.html`:** run `python3 tools/splice.py` (it refreshes `docs/demo/app.html`
+  too). If the launcher's API answers change shape, or a new screen or button needs to work in the
+  demo, add it to the tour in `tests/record_demo.py` and run `tools/record-demo.sh`, then check the
+  demo still works (`tests/test_demo.py`).
 - **Tests:** `pip install -r requirements-dev.txt`, run `tools/run-dev.sh` once (it clones
   discovery2-diag into `test/devhome`; or set `TD5_D2_DIR`), stop it, then `python3 -m pytest`.
   About 7 minutes.
@@ -238,6 +242,9 @@ any new write to either ECU,** and only with exact bytes captured from a real to
     Skipped without Playwright. The launcher's PDFs use Playwright's Chromium (`TD5_CHROMIUM_BIN`).
     With `TD5_CHROMIUM` pointing at a full Chromium, the browser's own `favicon.ico` 404 fails the
     console check: use Playwright's headless shell.
+  - `test_demo.py`: the demo's copy of the page matches `launcher.py`, the recording covers the tour
+    and holds no paths from the machine it was made on, and in Chromium the demo reads, clears,
+    records and shows reports with no `/api` request reaching the network.
 
 ## Deploy
 
