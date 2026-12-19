@@ -70,6 +70,14 @@ def test_the_landing_page_has_no_em_dashes():
     assert (DOCS / ".nojekyll").exists()
 
 
+def test_the_embedded_font_carries_its_licence():
+    # The OFL asks for the copyright and licence with every copy, and the demo serves the font.
+    page = (DEMO / "app.html").read_text()
+    notice = page.find("SIL Open Font License 1.1")
+    assert 0 < notice < page.find("@font-face"), "the font notice is missing or comes after the font"
+    assert "The Mozilla Foundation and Telefonica S.A." in page and "OFL-1.1-FiraSans.txt" in page
+
+
 # --- in Chromium -----------------------------------------------------------------------------------
 
 playwright = pytest.importorskip("playwright.sync_api", reason="Playwright for Python isn't installed")
