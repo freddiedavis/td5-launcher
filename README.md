@@ -20,9 +20,9 @@ sent anywhere.
 
 ## Supported vehicles
 
-- **Defender Td5:** tested on a 1999 Defender with an early engine ECU. All the reads and the
-  engine fault clear work. Not tried on a Defender yet: the engine output tests and injector
-  click, and the ABS clear codes, pump run and bleeds.
+- **Defender Td5:** tested on a 1999 Defender with an early engine ECU. All the reads, the
+  engine fault clear and the ABS clear codes work. Not tried on a Defender yet: the engine output
+  tests and injector click, and the ABS pump run and bleeds.
 - **Discovery 2 Td5:** not tried with this launcher yet. It has the same engine ECU family and a
   Wabco ABS unit too. The bytes for the output tests, injector click, ABS clear codes, pump run
   and bleeds are discovery2-diag's captures from the factory tool on a Discovery 2 Td5.

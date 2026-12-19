@@ -1415,7 +1415,7 @@ ABS = AbsCheck()
 # These go past the read-only rule on purpose, and were agreed one by one. Each write is allowed
 # byte for byte, and only in its own mode; everything else is the same reads as the ABS check.
 #   clear  14 FF FF                       discovery2-diag and ostler: proven on a Discovery 2's
-#                                         Wabco (same Wabco D family as the Defender's)
+#                                         Wabco, and on the reference Defender's in Dec 2026
 #   pump   31 25 08 FA                    sniffed from the factory tool on a Discovery 2 as the
 #                                         ABS pump relay. FA looks like a time, so it's sent once
 #                                         and the session is ended after a few seconds. 31 25 02 FA,
@@ -5378,8 +5378,8 @@ const ABS_JOBS = {
         "still there comes back, sometimes only once you drive off.",
       "It reads the codes before and after, so you can see what went.",
     ],
-    fine: "Uses the clear command proven on a Discovery 2's Wabco unit. A Defender's unit is the same family, but " +
-      "it isn't confirmed on one yet. Up to a minute while the ABS unit wakes up.",
+    fine: "Uses the clear command proven on both a Discovery 2's and a Defender's Wabco unit. Up to a minute " +
+      "while the ABS unit wakes up.",
   },
   pump: {
     title: "Run the ABS pump", go: "Run pump", danger: true,
@@ -7844,8 +7844,13 @@ FIRA_WOFF = {
 }
 
 
+FONT_NOTICE = ("/* Fira Sans, embedded below: copyright (c) 2012-2015 The Mozilla Foundation and Telefonica S.A., "
+               "licensed under the SIL Open Font License 1.1 (https://openfontlicense.org). Full text: LICENSES/"
+               "OFL-1.1-FiraSans.txt at https://github.com/freddiedavis/td5-launcher */")
+
+
 def font_css():
-    return "\n".join(
+    return FONT_NOTICE + "\n" + "\n".join(
         f'@font-face {{ font-family:"Fira Sans"; font-style:normal; font-weight:{w}; font-display:block; '
         f'src:url(data:font/woff;base64,{data}) format("woff"); }}' for w, data in FIRA_WOFF.items())
 

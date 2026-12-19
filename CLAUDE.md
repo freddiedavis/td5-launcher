@@ -144,10 +144,16 @@ any new write to either ECU,** and only with exact bytes captured from a real to
 
   After clearing, only the air con ones (and one unnamed bit, byte 25 bit 5) came back in 20 minutes
   of idling. With Your vehicle set to no air con, the Fault codes screen lists them in grey and
-  doesn't count them.
+  doesn't count them. In a later session the fuel pump drive open load was stored again, so it
+  comes and goes; injector 4 and high speed crank hadn't come back.
 - **Injector balance, cold:** -4, -14, +9, +17, -6. Cylinder 4 is the outlier every time.
 - **ABS faults:** current 01-05, pump failure, pump sticking. Stored 01-05 and 01-07, shuttle valve
   switch long-term failure.
+- **ABS clear (a later session in Dec 2026):** the launcher's Clear codes, `14 FF FF`, worked on
+  this Wabco unit. It wasn't refused, and both memories read all zero straight after (current
+  01-05 and stored 01-05 and 01-07 before). The traction control light stayed off for about 5
+  minutes of driving, then was on from the next start, which fits an intermittent pump fault. The
+  codes weren't read after that restart.
 - **ABS unit:** software KRDE14A0, EBTE87A0, CDDE86C0, KWDE11A0. It answers `21 11` and `21 42` to
   `21 50`. It refuses `21 3B`, `54`, `56` and `58`, which is why the Dashboard's ABS screen keeps
   dropping its connection.
@@ -163,8 +169,8 @@ any new write to either ECU,** and only with exact bytes captured from a real to
 
 ## Not yet confirmed
 
-- Whether a Defender's Wabco unit accepts `14 FF FF` and `31 25 08 FA` (both proven on a Discovery 2
-  only), and whether `FA` makes it a timed run.
+- Whether a Defender's Wabco unit accepts `31 25 08 FA` (proven on a Discovery 2 only), and whether
+  `FA` makes it a timed run. `14 FF FF` is now proven on the reference Defender too.
 - The engine output tests, the injector click and both bleeds: the bytes are discovery2-diag's
   captures from the factory tool on a Discovery 2 Td5 and its Wabco unit. How long each output
   runs, and whether `49 C4` in the power bleed is a 2.5 s run time (`0x9C4` = 2500), aren't known.
@@ -282,7 +288,7 @@ The Pi has no time source on its hotspot, so log timestamps can be days out.
 
 ## Open work
 
-1. **Confirm on a Defender and a Discovery 2:** the pump run, the clear and both bleeds on a Defender's Wabco unit,
+1. **Confirm on a Defender and a Discovery 2:** the pump run and both bleeds on a Defender's Wabco unit,
    the engine output tests and injector clicks, the wheel order (spin a known wheel in Live view),
    the shuttle switch bit (press the brake pedal in Live view), the scales, and that the Dashboard
    still reads both units through its guard.
